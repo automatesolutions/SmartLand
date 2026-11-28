@@ -378,6 +378,14 @@ const EVENT_COPY: Record<ListingEvent['kind'], (e: ListingEvent, docLabel: (t: s
   status: (e) => (e.payload.status === 'sold' ? 'Marked as sold' : e.payload.status === 'active' ? 'Put back on sale' : 'Removed'),
   document: (e, label) => `${label(String(e.payload.type))} added`,
   review: (e, label) => `${label(String(e.payload.type))} ${e.payload.status === 'verified' ? 'checked by SmartLand' : 'didn’t pass review'}`,
+  photo: (e) => mediaCopy('Photo', e),
+  video: (e) => mediaCopy('Video', e),
+}
+
+function mediaCopy(what: string, e: ListingEvent): string {
+  if (e.payload.source !== 'camera') return `${what} uploaded`
+  const d = e.payload.distance_m
+  return typeof d === 'number' ? `${what} taken in SmartLand, ${d < 1000 ? `${d} m` : `${(d / 1000).toFixed(1)} km`} from the pin` : `${what} taken in SmartLand`
 }
 
 /** Price history and the full fingerprinted record of every change */

@@ -1,6 +1,6 @@
 # SmartLand Business Suite: plan
 
-Status: Checkpoint 0 approved 2026-11-26 (decisions in section 9). Checkpoints 1 and 2 built; Checkpoint 3 is the in-app team workspace (Q9). Branch `feat/business-suite` from `main` at e562292.
+Status: Checkpoint 0 approved 2026-11-26 (decisions in section 9). Checkpoints 1, 2, and 3 (the in-app team workspace, Q9) built and deployed. Checkpoint 7 (performance and UTM tracking) built 2026-11-27. Checkpoint 4 (listing videos on R2's free tier) built and deployed 2026-11-27. Checkpoint 5 (huddles and live tours on LiveKit's free plan) built 2026-11-28 and tested with a real LiveKit project. Checkpoint 6 is costed in section 10; free tiers come first. Branch `feat/business-suite` from `main` at e562292.
 Written 2026-11-26 from the Business Suite prompt. `docs/business-suite-plan.md` wasn't in the repo, so this plan uses the prompt alone.
 
 ## What exists today
@@ -370,9 +370,68 @@ Checkpoint 3:
 
 Invites only need the signed-in email to match the invite's email, not a verified one: the link itself is the secret, and it works once.
 
-## 10. Later checkpoints (plan only)
+## 10. Later checkpoints
 
-Each gets its own estimate before any work.
+Costed 2026-11-27 at published prices (Cloudflare R2, LiveKit Cloud, Higgsfield, Cloud Run Tier 2). Free tiers come first, with caps enforced in code. Order: 7, then 4, 6 in Template mode, and 5 last.
+
+| Checkpoint | At launch, with caps | At about 200 active businesses |
+|---|---|---|
+| 4. Videos (R2) | $0: 10 GB free, free playback | About $3 a month, plus about $3 a month for each month videos are kept |
+| 5. Huddles and live (LiveKit) | $0: Build plan, 5,000 participant minutes and 50 GB a month, no card | About $150 a month: Ship at $50, plus bandwidth at $0.12 per GB |
+| 6. AutoShorts | $0: Template mode on a Cloud Run job, under $0.01 a Short | Under $1 a month; AI mode capped at 20 Higgsfield credits, about $1 |
+| 7. Performance and UTM | $0 | $0 |
+
+AutoShorts Studio and Cloqui aren't available, so 4 and 6 are planned as SmartLand features, and Shorts render on a separate Cloud Run job so the one web instance stays free for chat and pages.
+
+### 4. Listing videos on R2 (built)
+
+- **What**: walkthrough videos on a listing. The seller records in the browser (`MediaRecorder`, back camera, 720p at about 2 Mbps, so about 15 MB a minute) or chooses a video from the phone. Anyone viewing the listing can play them.
+- **Upload in three steps** (`backend/videos.py`): `POST /api/listings/{id}/videos` checks the caps and returns a signed PUT link that lasts an hour. The phone uploads straight to storage, then calls `.../videos/{vid}/complete`. The server checks the real size and the file's first bytes (MP4, MOV, or WebM) before showing it. Rows are in `listing_videos` (migration 005).
+- **Playback**: a signed GET link per page load, valid for an hour. The bucket stays private.
+- **Caps that keep R2 inside its free 10 GB**: 100 MB and 3 minutes per video, 3 per listing, 1 GB per uploader (`VIDEO_USER_CAP_MB`), and new uploads stop when the site holds 9 GB (`VIDEO_SITE_CAP_MB`). An upload in progress counts at its declared size. Uploads that never finish are deleted after 3 hours. Removing a listing deletes its videos.
+- **Who removes a video**: whoever can edit the listing (the poster, or the business's owner and admins), and SmartLand reviewers (`ADMIN_EMAILS`).
+- **Storage** (`backend/video_storage.py`): `VIDEO_STORAGE=r2` with `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET`. `local` keeps files in `uploads/videos` behind signed links to the app's own routes. Unset means `local` on a computer and off on Cloud Run, so the feature stays hidden until R2 is turned on on purpose. Tests always use `local`.
+- **Known limit**: R2 can't cap the size of a signed PUT. The server deletes anything larger than declared when the upload finishes, but within the hour a seller could replace their own finished video using the same link. The cost of that is small (storage is $0.015 per GB a month) and limited to sellers who are signed in.
+
+### 5. Huddles and live tours on LiveKit (built)
+
+- **Huddles**: a **Start huddle** button on every team chat channel and DM. Anyone who can see the channel joins; guests can join a huddle but not start one. It starts as a voice call, and anyone can turn on their camera or share their screen (computers only). The channel list shows a headset with the number of people in it, refreshed with the 15-second channel poll. A huddle ends when its last person leaves, or at 60 minutes. Whoever can manage channels can end it for everyone.
+- **Live tours**: on a lead, **Make a tour link** gives a private link (`/tour/<token>`) to send by text, Messenger, or email. The buyer opens it, types a name, ticks the consent box, and joins with no account. The seller's phone starts on the back camera; the buyer's camera starts off and buyers can't share their screen. The link works for 2 hours or until the seller ends the tour; a new link replaces the old one. Only the link's SHA-256 is stored.
+- **How joining works** (`backend/calls.py`, `backend/livekit_api.py`): the server signs a LiveKit join pass (HS256 JWT) for one person and one room, valid 10 minutes to join. The pass carries the room's limits (`roomConfig`: 6 people for huddles, 4 for tours, closes 2 minutes after it empties). The browser never gets the API secret. Rooms are `smartland-<call id>`. Tables are in migration 006.
+- **Caps that keep it at $0** (LiveKit's free Build plan has 5,000 participant minutes a month): each visit lasts at most 60 minutes (`CALL_MAX_MINUTES`); each business gets 600 participant minutes a month (`CALLS_ORG_MONTH_MINUTES`); new calls stop for everyone at 4,000 (`CALLS_SITE_MONTH_MINUTES`). Minutes are counted per person from joining to leaving, in Philippine months.
+- **Counting who's in**: the app reports leaving (with `keepalive`, so closing the page still counts). When a call looks full, the server asks LiveKit who's really there. LiveKit's webhooks (`POST /api/calls/livekit`, signed with the API secret) make the counts exact; add that URL under Settings, Webhooks in LiveKit Cloud. Calls past their time are ended in LiveKit and here on the next request.
+- **Privacy**: nothing is recorded (no Egress). Names of who joined are kept 30 days after the call; only monthly minute totals after that. LiveKit keeps join records in its US region. The privacy notice says so, and the buyer's consent text is on the tour page.
+- **Off unless configured**: `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET`. Without all three, the buttons stay hidden and the routes answer 503. `deploy.ps1` reads them by name from your user settings.
+- **The app**: `livekit-client` loads only when a call opens (`components/Call.tsx` lazy-loads `CallRoom.tsx`, about 148 KB gzipped).
+
+### 5b. Calls with buyers, and files in team chat (built)
+
+- **Calls in the conversation** (`backend/meetings.py`): on a lead, **Live tour** (back camera), **Video call** (front camera), and **Voice call** all open the lead's one call (a `calls` row of kind `tour`). The first person in writes "I started a call. Join it here in Messages." into the conversation when the buyer has an account, and the buyer joins from their Messages (`POST /api/messages/{id}/call`, identity `b:<user id>`). Buyers without an account still join from a link.
+- **Asking and booking** (`lead_meetings`, migration 007): a buyer asks for a video or voice call, as soon as possible or at a time, with an optional note (10 a day, 3 open per conversation). The team accepts, picks another time, or declines; the team can also book a time. Each change is written into the conversation so the other side sees a new message. A booked call can be opened by either side from 10 minutes before until an hour after. Both sides can add it to their calendar with an .ics file made in the browser. The Business page lists requests waiting for an answer and calls booked in the next 2 weeks.
+- **Files in team chat** (`backend/team_files.py`, `ws_files`): PDFs, photos, Word, Excel, PowerPoint, and text, up to 5 per message and 20 MB each. Same three steps as videos, in the same storage, with the first bytes checked against the type. Each download link is signed and lasts an hour; DM files stay between the two people. 1 GB per business (`TEAM_FILES_ORG_CAP_MB`), and they count toward the site's 9 GB stop with videos. Deleting a message deletes its files; files attached but never sent are removed after 6 hours.
+- **Business page**: the Huddles tile is folded into Team chat, which shows a huddle that's on.
+
+### 11. Taken in SmartLand (built)
+
+Goal: buyers can tell photos and videos shot at the property with SmartLand from ones picked from a gallery, edited, or made with AI. No software can prove a picture is real (someone can film a screen or fake a phone's location), so the claim is "taken with SmartLand's camera, here, at this time", never "guaranteed real". Live tours remain the strongest proof.
+
+- **SmartLand's camera** (`components/SmartCamera.tsx`, `capture.py`): **Take a photo** opens the live camera full screen; the photo is drawn from the live picture, so it can't be a file edited elsewhere. **Record a video** uses the recorder from section 4. Both first get a capture pass (`POST /api/listings/{id}/capture`, a JWT signed with `JWT_SECRET + ":capture"`, 15 minutes, bound to the listing and the person). An upload with a valid pass is `source = camera`; anything else is `upload`.
+- **At the property**: the phone sends its position with the upload, if the seller allows it. The server keeps only the distance to the pin and the phone's stated accuracy (`distance_m`, `accuracy_m`), never the position. Within 1 km counts as at the property; a phone more than 2 km unsure of itself makes no claim.
+- **What the file says** (`media_check.py`, no outside service): the IPTC AI source types (`trainedAlgorithmicMedia`, `compositeWithTrainedAlgorithmicMedia`) that AI generators and C2PA Content Credentials use, generator names, Stable Diffusion settings in PNGs, editing apps in EXIF Software (Photoshop, Lightroom, Snapseed, Canva, and others), and the camera make and model. A file labeled as AI never counts as taken in SmartLand, pass or not.
+- **Badges** (`components/Proof.tsx`): "Taken in SmartLand at the property", "Taken in SmartLand", "Edited with …", "Made with AI", "Changed with AI", or "Uploaded". Gallery uploads stay allowed and are labeled (decision 2026-11-28).
+- **The listing record**: each photo and video's fingerprint, source, and distance go into the listing's fingerprinted record (`photo` and `video` events), so a swapped file can't pass for the original.
+- **Not yet**: a ranking boost for listings whose media is all taken in SmartLand. It would change the 100-point credibility score, so it waits for a decision.
+
+### 7. Performance and UTM tracking (built)
+
+- **Share links**: a listing's poster sees a Share links panel with links tagged `utm_source`, `utm_medium`, and `utm_campaign=listing` for Facebook, TikTok, Instagram, YouTube, Messenger, and a flyer QR code (`qrcode`, loaded only when asked for). The performance page offers the same links for every listing on the account.
+- **Where a visitor came from** (`frontend/src/lib/utm.ts`): UTM tags first, then `fbclid`, `ttclid`, or `gclid`, then the referrer host. It's kept in `sessionStorage` for the session, and the tags are removed from the address bar so a copied link doesn't credit the wrong source.
+- **Visits** (`POST /api/listings/{id}/visits`): once per listing per browser session, never for the poster or anyone on the listing's business. Stored as daily totals per listing, Philippine day, source, medium, and campaign (`listing_visits`). No IP address, cookie, or visitor ID. Limited to 60 an hour per IP. Totals older than 2 years are removed on startup.
+- **Leads**: a new inquiry keeps the buyer's source in `leads.utm_source`, `utm_medium`, and `utm_campaign`. A repeat inquiry that joins the lead keeps the first source. Leads show "From Facebook" on the board, the list, and the lead page.
+- **Page** (`GET /api/business/orgs/{id}/performance?days=7|30|90`, `/business/performance`): visits, inquiries, and the share of visits that asked, by source and by listing. Owners, admins, and members (`performance.view`); guests don't. Personal CRMs cover the seller's own listings.
+- **Not yet**: views, likes, and shares from TikTok, YouTube, and Facebook. Those need developer accounts and app reviews (below).
+
+### Earlier notes
 
 - **4. Videos in circles**: Cloqui's recorder and private R2 playback. Cloudflare R2 is $0.015 per GB a month with free egress, and 10 GB free. I'll size it from expected minutes per org.
 - **5. Huddles and private live**: LiveKit rooms. LiveKit Cloud's free tier covers a small number of participant minutes. Per-org minute caps go in before launch.

@@ -20,13 +20,24 @@ import jwt
 import httpx
 
 import business
+import calls
+import capture
+import db
+import calls_repo
+import meetings
+import team_files
+import team_files_repo
 import crm
 import crm_repo
 import listing_rules
+import media_check
 import orgs_repo
+import performance
+import performance_repo
 import permissions
 import storage
 import store
+import videos
 import workspace
 from deps import authenticate, is_admin, issue_token, limiter, optional_user, require_admin
 
@@ -61,6 +72,17 @@ app.include_router(business.router)
 app.include_router(crm.router)
 # Team workspace: channels, DMs, mentions, and tasks (workspace.py)
 app.include_router(workspace.router)
+# Listing visits by source, and the performance page (performance.py)
+app.include_router(performance.router)
+# Walkthrough videos on listings, stored in R2 (videos.py)
+app.include_router(videos.router)
+# SmartLand's camera: passes for "Taken in SmartLand" photos and videos (capture.py)
+app.include_router(capture.router)
+# Huddles and live tours over LiveKit (calls.py)
+app.include_router(calls.router)
+# Files in team chat (team_files.py), and calls booked with buyers (meetings.py)
+app.include_router(team_files.router)
+app.include_router(meetings.router)
 
 
 # Database Connections -------------------------------------------------------
@@ -96,6 +118,23 @@ async def startup_event():
             logger.info(f"Cleared contact details of {cleared} old leads")
     except Exception as e:
         logger.warning(f"Lead cleanup failed: {e}")
+    try:
+        performance_repo.purge_old()
+    except Exception as e:
+        logger.warning(f"Visit cleanup failed: {e}")
+    try:
+        videos.clear_stale()
+    except Exception as e:
+        logger.warning(f"Video cleanup failed: {e}")
+    try:
+        calls.tidy()
+        calls_repo.purge_old()
+    except Exception as e:
+        logger.warning(f"Call cleanup failed: {e}")
+    try:
+        team_files_repo.clear_unsent()
+    except Exception as e:
+        logger.warning(f"Team file cleanup failed: {e}")
 
 
 # Pydantic Models for Validation ---------------------------------------------
@@ -573,6 +612,7 @@ def _photo_view(photo: dict) -> dict:
         "id": photo["id"],
         "alt": photo["alt"],
         "url": f"/api/listings/{photo['listing_id']}/photos/{photo['id']}",
+        "proof": capture.proof(photo),
     }
 
 
@@ -633,6 +673,7 @@ async def listing_schema():
         "max_photo_mb": listing_rules.MAX_PHOTO_BYTES // (1024 * 1024),
         "max_photos": listing_rules.MAX_PHOTOS,
         "photo_types": list(listing_rules.PHOTO_TYPES),
+        "video": videos.config(),
     }
 
 
@@ -667,7 +708,13 @@ async def get_listing(listing_id: str, user: dict | None = Depends(optional_user
     # The org's owner and admins manage its listings like their own
     if user and not listing["mine"] and listing.get("org_id"):
         listing["mine"] = permissions.may(user, "listing.edit_any", listing["org_id"])
-    return _with_trust(listing, user)
+    out = _with_trust(listing, user)
+    out["videos"] = videos.views(listing_id)
+    # The seller's team, and reviewers who take down what breaks the rules
+    out["can_remove_videos"] = bool(listing["mine"] or is_admin(user))
+    if listing["mine"]:
+        out["video_space_left_mb"] = videos.space_left_mb(user["id"])
+    return out
 
 
 @app.get("/api/listings/{listing_id}/record")
@@ -722,6 +769,8 @@ async def update_listing(listing_id: str, body: ListingChange, user: dict = Depe
 async def delete_listing(listing_id: str, user: dict = Depends(authenticate)):
     if store.set_listing_status(_editable_by(user, listing_id), listing_id, "removed") is None:
         raise HTTPException(status_code=404, detail="Listing not found")
+    # A removed listing's videos go too, which frees their space
+    videos.remove_for_listing(listing_id)
     return Response(status_code=204)
 
 
@@ -759,11 +808,19 @@ async def upload_photo(
     listing_id: str,
     alt: str = Form(..., min_length=3, max_length=200),
     file: UploadFile = File(...),
+    # From SmartLand's camera: its pass (capture.py) and where the phone was
+    capture_pass: str | None = Form(default=None, max_length=1000),
+    lat: float | None = Form(default=None),
+    lon: float | None = Form(default=None),
+    accuracy: float | None = Form(default=None),
     user: dict = Depends(authenticate),
 ):
     """Adds a public photo to your own listing. `alt` describes the photo for
-    people who can't see it. Title documents never go here: they stay private."""
+    people who can't see it. Title documents never go here: they stay private.
+    Every photo is checked for AI and editing labels; one taken with SmartLand's
+    camera, with a valid pass, is marked "Taken in SmartLand"."""
     _editable_by(user, listing_id)
+    listing = store.get_listing(listing_id)
     if len(store.list_photos(listing_id)) >= listing_rules.MAX_PHOTOS:
         raise HTTPException(status_code=422, detail=f"A listing can have up to {listing_rules.MAX_PHOTOS} photos.")
     data = await file.read(listing_rules.MAX_PHOTO_BYTES + 1)
@@ -773,8 +830,14 @@ async def upload_photo(
     if mime not in listing_rules.PHOTO_TYPES:
         raise HTTPException(status_code=415, detail="Upload a JPG, PNG, or WebP photo.")
     digest = hashlib.sha256(data).hexdigest()
+    found = media_check.inspect(data)
+    proof = {"source": "upload", "check_label": found["label"], "check_detail": found["detail"]}
+    # A file that says it's AI-made never counts as taken in SmartLand, pass or not
+    if capture.valid(capture_pass, listing_id, user["id"]) and found["label"] not in ("ai", "ai_edited"):
+        distance, sure = capture.where(listing, lat, lon, accuracy)
+        proof.update(source="camera", taken_at=db.now(), distance_m=distance, accuracy_m=sure)
     storage.files.put(f"photos/{digest}.{listing_rules.PHOTO_TYPES[mime]}", data, mime)
-    photo = store.add_photo(listing_id, digest, mime, len(data), alt.strip())
+    photo = store.add_photo(listing_id, digest, mime, len(data), alt.strip(), proof)
     return _photo_view(photo)
 
 

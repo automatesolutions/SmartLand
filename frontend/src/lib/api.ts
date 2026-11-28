@@ -329,6 +329,8 @@ export interface ListingSchema {
   max_photo_mb: number
   max_photos: number
   photo_types: string[]
+  /** Walkthrough videos. Off until video storage is set up on the server. */
+  video: { enabled: boolean; max_mb: number; max_seconds: number; max_per_listing: number; types: string[] }
 }
 
 export interface ListingInput {
@@ -381,11 +383,43 @@ export interface Credibility {
 /** Where the title stands: checked by a reviewer, shown but not checked yet, failed review, or not shown */
 export type TitleState = 'checked' | 'shown' | 'rejected' | 'none'
 
+/** Where a photo or video came from (backend/capture.py, media_check.py) */
+export interface MediaProof {
+  /** camera: taken with SmartLand's camera. upload: chosen from the phone's gallery. */
+  source: 'camera' | 'upload'
+  taken_at: string | null
+  /** Within 1 km of the pin when taken. Null when the phone didn't share where it was. */
+  at_property: boolean | null
+  /** What the file itself says: made or changed with AI, edited in an app, the camera it came from, or nothing */
+  label: 'ai' | 'ai_edited' | 'edited' | 'camera' | 'unknown'
+  detail: string | null
+}
+
+/** From SmartLand's camera: its pass, and where the phone was */
+export interface CaptureInfo {
+  pass: string
+  lat?: number
+  lon?: number
+  accuracy?: number
+}
+
 /** A public photo of the property */
 export interface ListingPhoto {
   id: string
   alt: string
   url: string
+  proof?: MediaProof
+}
+
+/** A walkthrough video. The link expires after an hour, so reload the listing for a fresh one. */
+export interface ListingVideo {
+  id: string
+  url: string
+  mime: string
+  size: number
+  duration_s: number | null
+  created_at: string
+  proof?: MediaProof
 }
 
 export interface Listing extends Omit<ListingInput, 'authorized' | 'contact_phone'> {
@@ -404,6 +438,12 @@ export interface Listing extends Omit<ListingInput, 'authorized' | 'contact_phon
   contact_phone?: string
   /** Only in search results */
   distance_km?: number
+  /** Only on a single listing */
+  videos?: ListingVideo[]
+  /** The seller's team, and SmartLand reviewers */
+  can_remove_videos?: boolean
+  /** Only for the seller's team */
+  video_space_left_mb?: number
 }
 
 export interface ListingSearch {
@@ -416,7 +456,7 @@ export interface ListingSearch {
 /** One change to a listing, fingerprinted together with the one before it */
 export interface ListingEvent {
   seq: number
-  kind: 'listed' | 'price' | 'status' | 'document' | 'review'
+  kind: 'listed' | 'price' | 'status' | 'document' | 'review' | 'photo' | 'video'
   payload: Record<string, unknown>
   created_at: string
   prev_hash: string
@@ -445,10 +485,21 @@ async function requestBlob(path: string): Promise<Blob> {
  * fetch can't report upload progress, so this uses XMLHttpRequest.
  */
 function upload<T>(path: string, form: FormData, onProgress?: (fraction: number) => void): Promise<T> {
+  return send<T>('POST', path, form, { auth: true }, onProgress)
+}
+
+function send<T>(
+  method: string,
+  url: string,
+  body: XMLHttpRequestBodyInit,
+  opts: { auth: boolean; headers?: Record<string, string> },
+  onProgress?: (fraction: number) => void,
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', path)
-    if (authToken) xhr.setRequestHeader('Authorization', `Bearer ${authToken}`)
+    xhr.open(method, url)
+    if (opts.auth && authToken) xhr.setRequestHeader('Authorization', `Bearer ${authToken}`)
+    for (const [k, v] of Object.entries(opts.headers ?? {})) xhr.setRequestHeader(k, v)
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total)
     xhr.onerror = () => reject(new ApiError('offline', 'Network request failed'))
     xhr.onload = () => {
@@ -462,16 +513,17 @@ function upload<T>(path: string, form: FormData, onProgress?: (fraction: number)
       const st = xhr.status
       if (st >= 200 && st < 300) return resolve(body as T)
       if (st === 401) {
-        if (authToken) onUnauthorized?.()
+        if (opts.auth && authToken) onUnauthorized?.()
         return reject(new ApiError('unauthorized', 'Not signed in', detail))
       }
+      if (st === 403) return reject(new ApiError('forbidden', 'Not allowed', detail))
       if (st === 404) return reject(new ApiError('not-found', 'Not found', detail))
       if (st === 429) return reject(new ApiError('rate-limited', 'Too many requests'))
       if (st === 413 || st === 415 || st === 422) return reject(new ApiError('invalid', 'The server rejected the file', detail))
       if (st === 502 || st === 503 || st === 504) return reject(new ApiError('offline', `Unavailable (${st})`))
       reject(new ApiError('server', `Error ${st}`, detail))
     }
-    xhr.send(form)
+    xhr.send(body)
   })
 }
 
@@ -497,16 +549,42 @@ export const listingsApi = {
     form.set('file', file)
     return upload<ListingDocument>(`${lid(id)}/documents`, form, onProgress)
   },
-  uploadPhoto: (id: string, file: File, alt: string, onProgress?: (fraction: number) => void) => {
+  uploadPhoto: (id: string, file: File, alt: string, onProgress?: (fraction: number) => void, capture?: CaptureInfo) => {
     const form = new FormData()
     form.set('alt', alt)
     form.set('file', file)
+    if (capture) {
+      form.set('capture_pass', capture.pass)
+      if (capture.lat !== undefined) form.set('lat', String(capture.lat))
+      if (capture.lon !== undefined) form.set('lon', String(capture.lon))
+      if (capture.accuracy !== undefined) form.set('accuracy', String(capture.accuracy))
+    }
     return upload<ListingPhoto>(`${lid(id)}/photos`, form, onProgress)
   },
+  /** A pass for SmartLand's camera on your own listing, good for 15 minutes */
+  capturePass: (id: string) => request<{ pass: string; minutes: number }>(`${lid(id)}/capture`, { method: 'POST' }),
+  /** Counts a visit. Visits by the listing's own team aren't counted. */
+  visit: (id: string, ref: Ref) => request<void>(`${lid(id)}/visits`, { method: 'POST', body: JSON.stringify(ref) }),
   /** A buyer's message to the seller. Signed-in buyers get a thread id to read replies. */
   inquire: (id: string, input: InquiryInput) =>
     request<{ sent: true; thread_id: string | null; seller: string }>(`${lid(id)}/inquiries`, { method: 'POST', body: JSON.stringify(input) }),
   deletePhoto: (id: string, photoId: string) => request<void>(`${lid(id)}/photos/${encodeURIComponent(photoId)}`, { method: 'DELETE' }),
+  /**
+   * Adds a video in three steps: the server checks the caps and gives an upload
+   * link, the file goes straight to storage, then the server checks the file.
+   */
+  uploadVideo: async (id: string, file: Blob, durationS: number | null, onProgress?: (fraction: number) => void, capture?: CaptureInfo) => {
+    const mime = file.type.split(';')[0]
+    const where = capture ? { capture_pass: capture.pass, lat: capture.lat, lon: capture.lon, accuracy: capture.accuracy } : {}
+    const start = await request<{ id: string; upload: { method: string; url: string; headers: Record<string, string> } }>(`${lid(id)}/videos`, {
+      method: 'POST',
+      body: JSON.stringify({ mime, size: file.size, duration_s: durationS, ...where }),
+    })
+    // The storage link carries its own signature: no sign-in token goes to it
+    await send<void>(start.upload.method, start.upload.url, file, { auth: false, headers: start.upload.headers }, onProgress)
+    return request<ListingVideo>(`${lid(id)}/videos/${encodeURIComponent(start.id)}/complete`, { method: 'POST' })
+  },
+  deleteVideo: (id: string, videoId: string) => request<void>(`${lid(id)}/videos/${encodeURIComponent(videoId)}`, { method: 'DELETE' }),
   documentFile: (listingId: string, docId: string) => requestBlob(`${lid(listingId)}/documents/${encodeURIComponent(docId)}/file`),
   /** Barangay, town, and province for a pinned spot, without the full lookup */
   reverse: (lat: number, lon: number, signal?: AbortSignal) =>
@@ -597,6 +675,15 @@ export interface InquiryInput {
   consent: boolean
   /** Hidden field that only bots fill in */
   website: string
+  /** Where the buyer came from (lib/utm.ts) */
+  ref?: Ref | null
+}
+
+/** Where a visitor came from: UTM tags, or a source worked out from the referrer */
+export interface Ref {
+  source: string
+  medium: string
+  campaign: string
 }
 
 export interface Stage {
@@ -615,6 +702,8 @@ export interface LeadSummary {
   listing: { id: string; title: string; status: string } | null
   assignee: { id: string; name: string } | null
   source: 'inquiry' | 'manual'
+  /** Where an inquiry's buyer came from; null for direct visits and manual leads */
+  ref: { source: string; medium: string | null; campaign: string | null } | null
   /** YYYY-MM-DD */
   follow_up_on: string | null
   /** Buyer messages the team hasn't read */
@@ -789,6 +878,8 @@ export interface WsChannel {
   last_message_at: string | null
   /** DMs only: the other person */
   with?: { id: string; name: string } | null
+  /** A huddle going on now, with the names of who's in it */
+  huddle?: { id: string; people: string[] } | null
 }
 
 export interface WsMember {
@@ -812,6 +903,21 @@ export interface WsMessage {
   created_at: string
   edited_at: string | null
   deleted: boolean
+  files: WsFile[]
+}
+
+/** A file attached to a team chat message. Open it with workspaceApi.openFile for a link that lasts an hour. */
+export interface WsFile {
+  id: string
+  name: string
+  mime: string
+  size: number
+}
+
+export interface TeamFilesConfig {
+  enabled: boolean
+  max_mb: number
+  types: string[]
 }
 
 export interface Task {
@@ -858,8 +964,22 @@ export const workspaceApi = {
       signal,
     )
   },
-  post: (orgId: string, channelId: string, body: string) =>
-    request<WsMessage>(`${wsPath(orgId)}/channels/${encodeURIComponent(channelId)}/messages`, { method: 'POST', body: JSON.stringify({ body }) }),
+  post: (orgId: string, channelId: string, body: string, fileIds: string[] = []) =>
+    request<WsMessage>(`${wsPath(orgId)}/channels/${encodeURIComponent(channelId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ body, file_ids: fileIds }),
+    }),
+  filesConfig: () => request<TeamFilesConfig>('/api/business/workspace/files/config'),
+  /** Upload in three steps: ask for a link, upload straight to storage, then let the server check it */
+  attach: async (orgId: string, channelId: string, file: File, mime: string, onProgress?: (fraction: number) => void) => {
+    const start = await request<{ id: string; upload: { method: string; url: string; headers: Record<string, string> } }>(
+      `${wsPath(orgId)}/channels/${encodeURIComponent(channelId)}/files`,
+      { method: 'POST', body: JSON.stringify({ name: file.name, mime, size: file.size }) },
+    )
+    await send<void>(start.upload.method, start.upload.url, file, { auth: false, headers: start.upload.headers }, onProgress)
+    return request<WsFile>(`${wsPath(orgId)}/files/${encodeURIComponent(start.id)}/complete`, { method: 'POST' })
+  },
+  openFile: (orgId: string, fileId: string) => request<{ url: string; name: string; mime: string }>(`${wsPath(orgId)}/files/${encodeURIComponent(fileId)}`),
   edit: (orgId: string, messageId: string, body: string) =>
     request<WsMessage>(`${wsPath(orgId)}/messages/${encodeURIComponent(messageId)}`, { method: 'PATCH', body: JSON.stringify({ body }) }),
   remove: (orgId: string, messageId: string) => request<void>(`${wsPath(orgId)}/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' }),
@@ -876,4 +996,147 @@ export const workspaceApi = {
   updateTask: (orgId: string, taskId: string, change: TaskChange) =>
     request<Task>(`${wsPath(orgId)}/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify(change) }),
   removeTask: (orgId: string, taskId: string) => request<void>(`${wsPath(orgId)}/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }),
+}
+
+// Performance (backend/performance.py) --------------------------------------------------
+
+export type PerformanceDays = 7 | 30 | 90
+
+export interface Performance {
+  days: PerformanceDays
+  /** First day counted, YYYY-MM-DD in Philippine time */
+  since: string
+  totals: { visits: number; inquiries: number }
+  /** The account's listings, most visited first */
+  listings: { id: string; title: string; status: string; visits: number; inquiries: number; videos: number; cover_url: string | null }[]
+  /** "direct" when the visitor had no tags and no outside referrer */
+  sources: { source: string; visits: number; inquiries: number }[]
+  /** Days with at least one visit */
+  daily: { day: string; visits: number }[]
+}
+
+export const performanceApi = {
+  load: (orgId: string, days: PerformanceDays, signal?: AbortSignal) =>
+    request<Performance>(`${oid(orgId)}/performance?days=${days}`, {}, signal),
+}
+
+// Huddles and live tours (backend/calls.py) ---------------------------------------------
+
+export interface CallsConfig {
+  enabled: boolean
+  max_minutes: number
+  huddle_people: number
+  tour_people: number
+}
+
+export interface CallView {
+  id: string
+  kind: 'huddle' | 'tour'
+  channel_id: string | null
+  lead_id: string | null
+  created_at: string
+  /** The call ends here (a tour's link stops working here) */
+  expires_at: string
+  people: { name: string; me: boolean }[]
+}
+
+/** What the browser needs to join: a short pass for one room. The LiveKit secret stays on the server. */
+export interface CallPass {
+  call: CallView
+  url: string
+  token: string
+  identity: string
+  /** This visit ends here: the call's end, or the call length from now, whichever comes first */
+  ends_at: string
+}
+
+export interface TourInfo {
+  state: 'live' | 'ended'
+  enabled: boolean
+  host: string
+  listing: { id: string; title: string } | null
+  expires_at: string
+  people: number
+  max_minutes: number
+}
+
+const tourPath = (token: string) => `/api/tours/${encodeURIComponent(token)}`
+
+export const callsApi = {
+  config: () => request<CallsConfig>('/api/calls/config'),
+  huddle: (orgId: string, channelId: string) =>
+    request<CallPass>(`${wsPath(orgId)}/channels/${encodeURIComponent(channelId)}/huddle`, { method: 'POST' }),
+  join: (orgId: string, callId: string) => request<CallPass>(`${oid(orgId)}/calls/${encodeURIComponent(callId)}/join`, { method: 'POST' }),
+  /** keepalive, so leaving still counts when the page is closing */
+  leave: (orgId: string, callId: string) =>
+    request<void>(`${oid(orgId)}/calls/${encodeURIComponent(callId)}/leave`, { method: 'POST', keepalive: true }),
+  end: (orgId: string, callId: string) => request<void>(`${oid(orgId)}/calls/${encodeURIComponent(callId)}/end`, { method: 'POST' }),
+  tour: (orgId: string, leadId: string, signal?: AbortSignal) =>
+    request<{ enabled: boolean; call: CallView | null }>(`${oid(orgId)}/leads/${encodeURIComponent(leadId)}/tour`, {}, signal),
+  /** A new link for the buyer. Any earlier link stops working. */
+  startTour: (orgId: string, leadId: string) =>
+    request<{ call: CallView; link: string }>(`${oid(orgId)}/leads/${encodeURIComponent(leadId)}/tour`, { method: 'POST' }),
+  tourInfo: (token: string, signal?: AbortSignal) => request<TourInfo>(tourPath(token), {}, signal),
+  joinTour: (token: string, name: string) =>
+    request<CallPass>(`${tourPath(token)}/join`, { method: 'POST', body: JSON.stringify({ name, consent: true }) }),
+  leaveTour: (token: string, identity: string) =>
+    request<void>(`${tourPath(token)}/leave`, { method: 'POST', body: JSON.stringify({ identity }), keepalive: true }),
+}
+
+// Calls with buyers: requests and bookings (backend/meetings.py) ---------------------------
+
+export interface Meeting {
+  id: string
+  kind: 'video' | 'voice'
+  status: 'requested' | 'scheduled' | 'canceled'
+  /** Null: as soon as you can */
+  starts_at: string | null
+  /** "Tue, Dec 2 at 3:00 PM", or "as soon as you can" */
+  when: string
+  asked_by: 'buyer' | 'team'
+  note: string | null
+  /** From 10 minutes before until an hour after a booked time */
+  joinable: boolean
+}
+
+export interface UpcomingMeeting extends Meeting {
+  lead_id: string
+  contact_name: string
+  listing_title: string | null
+}
+
+export interface BuyerCalls {
+  enabled: boolean
+  /** Set when there's a call to join: someone's in it, or a booked time has come */
+  call: { live: boolean; people: number } | null
+  meetings: Meeting[]
+}
+
+export interface MeetingInput {
+  kind: 'video' | 'voice'
+  starts_at: string | null
+  note?: string | null
+}
+
+const leadMeetings = (orgId: string, leadId: string) => `${oid(orgId)}/leads/${encodeURIComponent(leadId)}/meetings`
+const threadPath = (threadId: string) => `/api/messages/${encodeURIComponent(threadId)}`
+
+export const meetingsApi = {
+  forLead: (orgId: string, leadId: string, signal?: AbortSignal) => request<Meeting[]>(leadMeetings(orgId, leadId), {}, signal),
+  book: (orgId: string, leadId: string, input: MeetingInput) =>
+    request<Meeting>(leadMeetings(orgId, leadId), { method: 'POST', body: JSON.stringify(input) }),
+  /** Accept (now, or at `starts_at`), move, or cancel */
+  answer: (orgId: string, leadId: string, meetingId: string, status: 'scheduled' | 'canceled', startsAt?: string) =>
+    request<Meeting>(`${leadMeetings(orgId, leadId)}/${encodeURIComponent(meetingId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, starts_at: startsAt ?? null }),
+    }),
+  upcoming: (orgId: string, signal?: AbortSignal) => request<UpcomingMeeting[]>(`${oid(orgId)}/meetings`, {}, signal),
+  // The buyer's side, in their Messages
+  buyer: (threadId: string, signal?: AbortSignal) => request<BuyerCalls>(`${threadPath(threadId)}/calls`, {}, signal),
+  ask: (threadId: string, input: MeetingInput) => request<Meeting>(`${threadPath(threadId)}/meetings`, { method: 'POST', body: JSON.stringify(input) }),
+  cancel: (threadId: string, meetingId: string) =>
+    request<void>(`${threadPath(threadId)}/meetings/${encodeURIComponent(meetingId)}`, { method: 'DELETE' }),
+  join: (threadId: string) => request<CallPass>(`${threadPath(threadId)}/call`, { method: 'POST' }),
+  leave: (threadId: string) => request<void>(`${threadPath(threadId)}/call/leave`, { method: 'POST', keepalive: true }),
 }

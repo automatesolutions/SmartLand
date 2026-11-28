@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
-import { Archive, AtSign, ChevronLeft, LoaderCircle, MessageSquarePlus, Plus, Send, X } from 'lucide-react'
-import { ApiError, workspaceApi, type Org, type Workspace, type WsChannel, type WsMember, type WsMessage } from '../../lib/api'
+import { Archive, AtSign, ChevronLeft, Headphones, LoaderCircle, MessageSquarePlus, Paperclip, Plus, Send, X } from 'lucide-react'
+import { ApiError, callsApi, workspaceApi, type CallPass, type Org, type Workspace, type WsChannel, type WsMember, type WsMessage } from '../../lib/api'
+import { useCallsConfig } from '../../lib/calls'
+import { ACCEPT, MAX_FILES, useAttachments, useFilesOn, type AttachFn } from '../../lib/teamFiles'
+import { AttachmentChips, FileList } from '../../components/ChatFiles'
+import { Call, type LeaveReason } from '../../components/Call'
 import { useUser } from '../../lib/auth'
 import { canManage, useCurrentOrg, useMyOrgs } from '../../lib/business'
 import { formatDate } from '../../lib/format'
@@ -87,6 +91,13 @@ function Sidebar({
         }`}
       >
         <span className="min-w-0 flex-1 truncate">{channelLabel(c)}</span>
+        {c.huddle && (
+          <span className="inline-flex shrink-0 items-center gap-xxs text-caption text-positive">
+            <Headphones size={14} aria-hidden />
+            <span className="sr-only">Huddle on,</span>
+            {c.huddle.people.length || ''}
+          </span>
+        )}
         <Badge c={c} />
       </button>
     </li>
@@ -178,7 +189,7 @@ function Body({ body, members, me }: { body: string; members: WsMember[]; me: st
   )
 }
 
-/** Textarea with @mention suggestions. Enter sends, Shift+Enter adds a line. */
+/** Textarea with @mention suggestions, and files when `attach` is set. Enter sends, Shift+Enter adds a line. */
 function Composer({
   members,
   initial = '',
@@ -186,13 +197,15 @@ function Composer({
   submitLabel,
   onSubmit,
   onCancel,
+  attach,
 }: {
   members: WsMember[]
   initial?: string
   placeholder?: string
   submitLabel: string
-  onSubmit: (stored: string) => Promise<void>
+  onSubmit: (stored: string, fileIds: string[]) => Promise<void>
   onCancel?: () => void
+  attach?: AttachFn
 }) {
   const me = useUser()!
   const [text, setText] = useState(initial)
@@ -201,6 +214,9 @@ function Composer({
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const box = useRef<HTMLTextAreaElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const attachments = useAttachments(attach)
+  const canSend = !busy && !attachments.uploading && (!!text.trim() || attachments.ready.length > 0)
 
   // "@an" right before the caret: suggest teammates whose names start with "an"
   const query = /(?:^|\s)@([^\s@]{0,30})$/.exec(text.slice(0, caret))?.[1]
@@ -221,13 +237,14 @@ function Composer({
 
   async function submit(e?: FormEvent) {
     e?.preventDefault()
-    if (!text.trim() || busy) return
+    if (!canSend) return
     setBusy(true)
     setFailure(null)
     try {
-      await onSubmit(toStored(text.trim(), members))
+      await onSubmit(toStored(text.trim(), members), attachments.ready)
       setText('')
       setCaret(0)
+      attachments.clear()
     } catch (err) {
       setFailure(
         err instanceof ApiError && err.kind === 'rate-limited'
@@ -279,7 +296,32 @@ function Composer({
           ))}
         </ul>
       )}
+      <AttachmentChips files={attachments.files} onRemove={attachments.remove} />
       <div className="flex items-end gap-xs">
+        {attach && (
+          <>
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              accept={ACCEPT}
+              hidden
+              onChange={(e) => {
+                setFailure(attachments.add(e.target.files))
+                e.target.value = ''
+              }}
+            />
+            <button
+              type="button"
+              aria-label="Attach files"
+              disabled={attachments.files.length >= MAX_FILES}
+              onClick={() => picker.current?.click()}
+              className="press inline-flex size-tap shrink-0 items-center justify-center rounded-pill text-accent disabled:text-ink-disabled"
+            >
+              <Paperclip size={20} aria-hidden />
+            </button>
+          </>
+        )}
         <label className="sr-only" htmlFor={onCancel ? 'edit-message' : 'new-message'}>
           {onCancel ? 'Edit your message' : 'Message'}
         </label>
@@ -300,7 +342,7 @@ function Composer({
           className="min-w-0 flex-1 resize-y rounded-sm border border-hairline bg-surface px-md py-sm text-ink placeholder:text-ink-secondary focus-visible:border-focus"
         />
         {!onCancel && (
-          <Button type="submit" disabled={busy || !text.trim()} icon={busy ? <LoaderCircle size={18} className="animate-spin" aria-hidden /> : <Send size={18} aria-hidden />}>
+          <Button type="submit" disabled={!canSend} icon={busy ? <LoaderCircle size={18} className="animate-spin" aria-hidden /> : <Send size={18} aria-hidden />}>
             Send
           </Button>
         )}
@@ -342,7 +384,7 @@ function MessageRow({
   const [confirm, setConfirm] = useState(false)
   const mine = m.author?.id === me.id
   const canDelete = !m.deleted && (mine || (channel.kind === 'channel' && canManage(ws.role)))
-  const canEdit = !m.deleted && mine && ws.role !== 'guest'
+  const canEdit = !m.deleted && mine && ws.role !== 'guest' && !!m.body
 
   return (
     <li className="group flex flex-col gap-xxs rounded-sm px-sm py-xs hover:bg-canvas-alt">
@@ -368,7 +410,10 @@ function MessageRow({
           }}
         />
       ) : (
-        <Body body={m.body} members={ws.members} me={me.id} />
+        <>
+          {m.body && <Body body={m.body} members={ws.members} me={me.id} />}
+          {m.files.length > 0 && <FileList orgId={org.id} files={m.files} />}
+        </>
       )}
       {!editing && (canEdit || canDelete) && (
         <div className="flex gap-sm text-caption">
@@ -402,6 +447,64 @@ function MessageRow({
   )
 }
 
+/** Start or join the channel's huddle. The call opens full screen. */
+function HuddleButton({ org, ws, channel, onChanged }: { org: Org; ws: Workspace; channel: WsChannel; onChanged: () => void }) {
+  const cfg = useCallsConfig()
+  const [pass, setPass] = useState<CallPass | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const on = channel.huddle
+  if (!cfg?.enabled || (!on && ws.role === 'guest')) return null
+
+  async function open() {
+    setBusy(true)
+    setError(null)
+    try {
+      setPass(await callsApi.huddle(org.id, channel.id))
+    } catch (err) {
+      setError(err instanceof ApiError && err.detail ? err.detail : 'The huddle didn’t open. Check your connection, then try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function closed(reason: LeaveReason) {
+    if (pass && reason !== 'ended') void callsApi.leave(org.id, pass.call.id).catch(() => {})
+    if (reason === 'failed') setError('You were disconnected from the huddle. Join again to go back in.')
+    setPass(null)
+    onChanged()
+  }
+
+  const n = on?.people.length ?? 0
+  return (
+    <div className="flex shrink-0 flex-col items-end">
+      <Button
+        variant={on ? 'primary' : 'secondary'}
+        disabled={busy}
+        icon={busy ? <LoaderCircle size={16} className="animate-spin" aria-hidden /> : <Headphones size={16} aria-hidden />}
+        onClick={() => void open()}
+      >
+        {on ? (n ? `Join huddle (${n})` : 'Join huddle') : 'Start huddle'}
+      </Button>
+      {error && (
+        <p role="alert" className="max-w-64 text-right text-caption text-critical">
+          {error}
+        </p>
+      )}
+      {pass && (
+        <Call
+          pass={pass}
+          title={`Huddle in ${channelLabel(channel)}`}
+          start="voice"
+          screenShare
+          onLeave={closed}
+          onEndForAll={canManage(ws.role) ? () => callsApi.end(org.id, pass.call.id) : undefined}
+        />
+      )}
+    </div>
+  )
+}
+
 function ChannelView({
   org,
   ws,
@@ -409,6 +512,7 @@ function ChannelView({
   onBack,
   onRead,
   onArchived,
+  onHuddle,
 }: {
   org: Org
   ws: Workspace
@@ -416,6 +520,7 @@ function ChannelView({
   onBack: () => void
   onRead: () => void
   onArchived: () => void
+  onHuddle: () => void
 }) {
   const [list, setList] = useState<WsMessage[] | null>(null)
   const [failed, setFailed] = useState(false)
@@ -493,6 +598,7 @@ function ChannelView({
 
   const canPost = ws.role !== 'guest'
   const label = channelLabel(channel)
+  const filesOn = useFilesOn()
 
   return (
     <section aria-label={label} className="flex min-h-[60dvh] min-w-0 flex-col rounded-lg border border-hairline bg-surface">
@@ -503,7 +609,11 @@ function ChannelView({
         <div className="min-w-0 flex-1">
           <h2 className="truncate font-semibold">{label}</h2>
           {channel.topic && <p className="truncate text-caption text-ink-secondary">{channel.topic}</p>}
+          {channel.huddle && channel.huddle.people.length > 0 && (
+            <p className="truncate text-caption text-positive">In the huddle: {channel.huddle.people.join(', ')}</p>
+          )}
         </div>
+        <HuddleButton org={org} ws={ws} channel={channel} onChanged={onHuddle} />
         {channel.kind === 'channel' && channel.name !== 'general' && canManage(ws.role) && (
           <Button
             variant="plain"
@@ -566,10 +676,11 @@ function ChannelView({
             members={ws.members}
             placeholder={`Message ${label}`}
             submitLabel="Send"
-            onSubmit={async (stored) => {
+            onSubmit={async (stored, fileIds) => {
               stick.current = true
-              merge([await workspaceApi.post(org.id, channel.id, stored)])
+              merge([await workspaceApi.post(org.id, channel.id, stored, fileIds)])
             }}
+            attach={filesOn ? (file, mime, onProgress) => workspaceApi.attach(org.id, channel.id, file, mime, onProgress) : undefined}
           />
         ) : (
           <p className="p-xs text-caption text-ink-secondary">Guests can read the workspace but can’t post.</p>
@@ -657,6 +768,7 @@ function OrgWorkspace({ org, orgs }: { org: Org; orgs: Org[] }) {
                 setParams({})
                 void load()
               }}
+              onHuddle={() => void load()}
             />
           ) : (
             <div className="hidden items-center justify-center rounded-lg border border-dashed border-hairline p-xl text-ink-secondary md:flex">
