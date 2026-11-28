@@ -17,6 +17,9 @@ from fastapi.responses import FileResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+import capture
+import db
+import media_check
 import permissions
 import store
 import video_storage
@@ -101,6 +104,7 @@ def view(video: dict) -> dict:
         "size": video["size"],
         "duration_s": video["duration_s"],
         "created_at": video["created_at"],
+        "proof": capture.proof(video),
     }
 
 
@@ -119,6 +123,11 @@ class VideoIn(BaseModel):
     size: int = Field(gt=0)
     # The phone reads it from the file. Missing when the browser can't tell.
     duration_s: int | None = Field(default=None, gt=0)
+    # Recorded with SmartLand's camera: its pass (capture.py) and where the phone was
+    capture_pass: str | None = Field(default=None, max_length=1000)
+    lat: float | None = None
+    lon: float | None = None
+    accuracy: float | None = None
 
 
 def _editable(user: dict, listing_id: str) -> dict:
@@ -155,7 +164,11 @@ def start_upload(request: Request, listing_id: str, body: VideoIn, user: dict = 
     if videos_repo.bytes_used() + body.size > SITE_CAP:
         logger.warning("Video uploads stopped: the site reached its video storage cap")
         raise HTTPException(status_code=422, detail="SmartLand's video space is full right now. Try again later, or add photos instead.")
-    video = videos_repo.add(listing_id, user["id"], TYPES[mime], mime, body.size, body.duration_s)
+    proof = {"source": "upload"}
+    if capture.valid(body.capture_pass, listing_id, user["id"]):
+        distance, sure = capture.where(store.get_listing(listing_id), body.lat, body.lon, body.accuracy)
+        proof = {"source": "camera", "taken_at": db.now(), "distance_m": distance, "accuracy_m": sure}
+    video = videos_repo.add(listing_id, user["id"], TYPES[mime], mime, body.size, body.duration_s, proof)
     link = vs.upload_link(video["object_key"], mime, body.size)
     return {"id": video["id"], "upload": {"method": "PUT", **link}}
 
@@ -178,10 +191,16 @@ def finish_upload(listing_id: str, video_id: str, user: dict = Depends(authentic
     if size > video["size"] or size > MAX_BYTES:
         _drop(video)
         raise HTTPException(status_code=413, detail=f"This video is larger than it said it was. Videos can be up to {MAX_BYTES // MB} MB.")
-    if not _looks_like(vs.head_bytes(video["object_key"]), video["mime"]):
+    head = vs.head_bytes(video["object_key"], min(size, media_check.SCAN_HEAD))
+    if not _looks_like(head, video["mime"]):
         _drop(video)
         raise HTTPException(status_code=415, detail="This file isn't a video we can play. Upload an MP4, WebM, or MOV video.")
-    return view(videos_repo.mark_ready(video_id, size))
+    found = media_check.inspect(head)
+    camera = video["source"] == "camera" and found["label"] not in ("ai", "ai_edited")
+    videos_repo.set_check(video_id, found["label"], found["detail"], camera)
+    ready = videos_repo.mark_ready(video_id, size)
+    store.log_event(listing_id, "video", {"id": video_id, "size": size, "source": ready["source"], "distance_m": ready["distance_m"]})
+    return view(ready)
 
 
 @router.delete("/api/listings/{listing_id}/videos/{video_id}", status_code=204)

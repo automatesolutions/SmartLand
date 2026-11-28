@@ -411,6 +411,17 @@ AutoShorts Studio and Cloqui aren't available, so 4 and 6 are planned as SmartLa
 - **Files in team chat** (`backend/team_files.py`, `ws_files`): PDFs, photos, Word, Excel, PowerPoint, and text, up to 5 per message and 20 MB each. Same three steps as videos, in the same storage, with the first bytes checked against the type. Each download link is signed and lasts an hour; DM files stay between the two people. 1 GB per business (`TEAM_FILES_ORG_CAP_MB`), and they count toward the site's 9 GB stop with videos. Deleting a message deletes its files; files attached but never sent are removed after 6 hours.
 - **Business page**: the Huddles tile is folded into Team chat, which shows a huddle that's on.
 
+### 11. Taken in SmartLand (built)
+
+Goal: buyers can tell photos and videos shot at the property with SmartLand from ones picked from a gallery, edited, or made with AI. No software can prove a picture is real (someone can film a screen or fake a phone's location), so the claim is "taken with SmartLand's camera, here, at this time", never "guaranteed real". Live tours remain the strongest proof.
+
+- **SmartLand's camera** (`components/SmartCamera.tsx`, `capture.py`): **Take a photo** opens the live camera full screen; the photo is drawn from the live picture, so it can't be a file edited elsewhere. **Record a video** uses the recorder from section 4. Both first get a capture pass (`POST /api/listings/{id}/capture`, a JWT signed with `JWT_SECRET + ":capture"`, 15 minutes, bound to the listing and the person). An upload with a valid pass is `source = camera`; anything else is `upload`.
+- **At the property**: the phone sends its position with the upload, if the seller allows it. The server keeps only the distance to the pin and the phone's stated accuracy (`distance_m`, `accuracy_m`), never the position. Within 1 km counts as at the property; a phone more than 2 km unsure of itself makes no claim.
+- **What the file says** (`media_check.py`, no outside service): the IPTC AI source types (`trainedAlgorithmicMedia`, `compositeWithTrainedAlgorithmicMedia`) that AI generators and C2PA Content Credentials use, generator names, Stable Diffusion settings in PNGs, editing apps in EXIF Software (Photoshop, Lightroom, Snapseed, Canva, and others), and the camera make and model. A file labeled as AI never counts as taken in SmartLand, pass or not.
+- **Badges** (`components/Proof.tsx`): "Taken in SmartLand at the property", "Taken in SmartLand", "Edited with …", "Made with AI", "Changed with AI", or "Uploaded". Gallery uploads stay allowed and are labeled (decision 2026-11-28).
+- **The listing record**: each photo and video's fingerprint, source, and distance go into the listing's fingerprinted record (`photo` and `video` events), so a swapped file can't pass for the original.
+- **Not yet**: a ranking boost for listings whose media is all taken in SmartLand. It would change the 100-point credibility score, so it waits for a decision.
+
 ### 7. Performance and UTM tracking (built)
 
 - **Share links**: a listing's poster sees a Share links panel with links tagged `utm_source`, `utm_medium`, and `utm_campaign=listing` for Facebook, TikTok, Instagram, YouTube, Messenger, and a flyer QR code (`qrcode`, loaded only when asked for). The performance page offers the same links for every listing on the account.

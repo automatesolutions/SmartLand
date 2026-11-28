@@ -340,7 +340,7 @@ export function ListingPage() {
         </div>
       </div>
 
-      <div className="gutter mx-auto grid max-w-reading gap-lg py-xl md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+      <div className="gutter mx-auto grid max-w-reading grid-cols-1 gap-lg py-xl md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
         <div className="flex flex-col gap-lg">
           <PhotoGallery photos={l.photos} />
           <VideoList listing={l} onChange={(videos) => setListing({ id, data: { ...l, videos } })} />

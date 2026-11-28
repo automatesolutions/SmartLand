@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Circle, FileVideo, LoaderCircle, Square, Trash2, Video } from 'lucide-react'
-import { ApiError, errorCopy, listingsApi, type Listing, type ListingSchema, type ListingVideo } from '../lib/api'
+import { ApiError, errorCopy, listingsApi, type CaptureInfo, type Listing, type ListingSchema, type ListingVideo } from '../lib/api'
+import { startCapture } from '../lib/capture'
 import { Button } from './Button'
+import { ProofBadge } from './Proof'
 import { UploadBar } from './Photos'
 
 /** 95 → "1:35" */
@@ -224,9 +226,10 @@ export function VideoList({ listing, onChange }: { listing: Listing; onChange: (
               aria-label={`Video ${n + 1} of the property`}
             />
             <div className="flex min-h-tap items-center justify-between gap-sm">
-              <span className="text-caption tabular-nums text-ink-secondary">
+              <span className="flex flex-wrap items-center gap-xs text-caption tabular-nums text-ink-secondary">
                 Video {n + 1}
                 {v.duration_s ? ` · ${clock(v.duration_s)}` : ''}
+                <ProofBadge proof={v.proof} />
               </span>
               {listing.can_remove_videos &&
                 (confirm === v.id ? (
@@ -264,13 +267,16 @@ export function VideoManager({ listing, schema, onAdded }: { listing: Listing; s
   const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
+  // SmartLand's camera pass and position, taken when recording starts
+  const [capture, setCapture] = useState<CaptureInfo | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const count = listing.videos?.length ?? 0
   const full = count >= cfg.max_per_listing
   const canRecord = recordType() !== null && !!navigator.mediaDevices
 
-  async function send(blob: Blob, seconds: number | null) {
+  async function send(blob: Blob, seconds: number | null, taken?: CaptureInfo) {
     setRecording(false)
+    setCapture(null)
     setDone(false)
     if (blob.size > cfg.max_mb * 1024 * 1024) {
       setError(`This video is over ${cfg.max_mb} MB. Trim it on your phone, or record it here, which keeps videos small.`)
@@ -283,7 +289,7 @@ export function VideoManager({ listing, schema, onAdded }: { listing: Listing; s
     setError(null)
     setProgress(0)
     try {
-      onAdded(await listingsApi.uploadVideo(listing.id, blob, seconds, setProgress))
+      onAdded(await listingsApi.uploadVideo(listing.id, blob, seconds, setProgress, taken))
       setDone(true)
     } catch (err) {
       setError(err instanceof ApiError && err.detail ? err.detail : `${errorCopy(err).title}. Try again.`)
@@ -320,18 +326,31 @@ export function VideoManager({ listing, schema, onAdded }: { listing: Listing; s
           Videos
         </h2>
         <p className="text-caption text-ink-secondary">
-          Walk buyers through the property, so they see the land before they call. Anyone can see these videos.
+          Walk buyers through the property, so they see the land before they call. Anyone can see these videos. Record them here at the property, and
+          buyers see “Taken in SmartLand” on each one. Videos you choose from your phone show as uploaded.
         </p>
       </div>
       {recording ? (
-        <Recorder maxSeconds={cfg.max_seconds} onUse={(blob, s) => void send(blob, s)} onCancel={() => setRecording(false)} />
+        <Recorder maxSeconds={cfg.max_seconds} onUse={(blob, s) => void send(blob, s, capture ?? undefined)} onCancel={() => setRecording(false)} />
       ) : (
         <>
           <input ref={fileRef} type="file" accept={cfg.types.join(',')} onChange={(e) => void pick(e)} className="sr-only" tabIndex={-1} aria-label="Choose a video" />
           {progress !== null && <UploadBar fraction={progress} label="Uploading video" />}
           <div className="flex flex-wrap gap-xs">
             {canRecord && (
-              <Button variant="secondary" disabled={full || busy} onClick={() => setRecording(true)} icon={<Video size={18} aria-hidden />}>
+              <Button
+                disabled={full || busy}
+                onClick={async () => {
+                  setError(null)
+                  try {
+                    setCapture(await startCapture(listing.id))
+                    setRecording(true)
+                  } catch {
+                    setError('SmartLand’s camera didn’t open. Check your connection, then try again.')
+                  }
+                }}
+                icon={<Video size={18} aria-hidden />}
+              >
                 Record a video
               </Button>
             )}

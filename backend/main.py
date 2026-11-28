@@ -21,6 +21,8 @@ import httpx
 
 import business
 import calls
+import capture
+import db
 import calls_repo
 import meetings
 import team_files
@@ -28,6 +30,7 @@ import team_files_repo
 import crm
 import crm_repo
 import listing_rules
+import media_check
 import orgs_repo
 import performance
 import performance_repo
@@ -73,6 +76,8 @@ app.include_router(workspace.router)
 app.include_router(performance.router)
 # Walkthrough videos on listings, stored in R2 (videos.py)
 app.include_router(videos.router)
+# SmartLand's camera: passes for "Taken in SmartLand" photos and videos (capture.py)
+app.include_router(capture.router)
 # Huddles and live tours over LiveKit (calls.py)
 app.include_router(calls.router)
 # Files in team chat (team_files.py), and calls booked with buyers (meetings.py)
@@ -607,6 +612,7 @@ def _photo_view(photo: dict) -> dict:
         "id": photo["id"],
         "alt": photo["alt"],
         "url": f"/api/listings/{photo['listing_id']}/photos/{photo['id']}",
+        "proof": capture.proof(photo),
     }
 
 
@@ -802,11 +808,19 @@ async def upload_photo(
     listing_id: str,
     alt: str = Form(..., min_length=3, max_length=200),
     file: UploadFile = File(...),
+    # From SmartLand's camera: its pass (capture.py) and where the phone was
+    capture_pass: str | None = Form(default=None, max_length=1000),
+    lat: float | None = Form(default=None),
+    lon: float | None = Form(default=None),
+    accuracy: float | None = Form(default=None),
     user: dict = Depends(authenticate),
 ):
     """Adds a public photo to your own listing. `alt` describes the photo for
-    people who can't see it. Title documents never go here: they stay private."""
+    people who can't see it. Title documents never go here: they stay private.
+    Every photo is checked for AI and editing labels; one taken with SmartLand's
+    camera, with a valid pass, is marked "Taken in SmartLand"."""
     _editable_by(user, listing_id)
+    listing = store.get_listing(listing_id)
     if len(store.list_photos(listing_id)) >= listing_rules.MAX_PHOTOS:
         raise HTTPException(status_code=422, detail=f"A listing can have up to {listing_rules.MAX_PHOTOS} photos.")
     data = await file.read(listing_rules.MAX_PHOTO_BYTES + 1)
@@ -816,8 +830,14 @@ async def upload_photo(
     if mime not in listing_rules.PHOTO_TYPES:
         raise HTTPException(status_code=415, detail="Upload a JPG, PNG, or WebP photo.")
     digest = hashlib.sha256(data).hexdigest()
+    found = media_check.inspect(data)
+    proof = {"source": "upload", "check_label": found["label"], "check_detail": found["detail"]}
+    # A file that says it's AI-made never counts as taken in SmartLand, pass or not
+    if capture.valid(capture_pass, listing_id, user["id"]) and found["label"] not in ("ai", "ai_edited"):
+        distance, sure = capture.where(listing, lat, lon, accuracy)
+        proof.update(source="camera", taken_at=db.now(), distance_m=distance, accuracy_m=sure)
     storage.files.put(f"photos/{digest}.{listing_rules.PHOTO_TYPES[mime]}", data, mime)
-    photo = store.add_photo(listing_id, digest, mime, len(data), alt.strip())
+    photo = store.add_photo(listing_id, digest, mime, len(data), alt.strip(), proof)
     return _photo_view(photo)
 
 

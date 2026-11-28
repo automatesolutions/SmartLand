@@ -6,14 +6,17 @@ from datetime import datetime, timedelta, timezone
 import db
 
 
-def add(listing_id: str, user_id: str, ext: str, mime: str, size: int, duration_s: int | None) -> dict:
+def add(listing_id: str, user_id: str, ext: str, mime: str, size: int, duration_s: int | None, proof: dict | None = None) -> dict:
+    """`proof`: source, taken_at, distance_m, accuracy_m (capture.py). The file's own labels are added when it's checked."""
     video_id = secrets.token_urlsafe(9)
     key = f"listings/{listing_id}/{video_id}.{ext}"
+    p = proof or {}
     with db.transaction() as c:
         c.execute(
-            """INSERT INTO listing_videos (id, listing_id, user_id, object_key, mime, size, duration_s, status, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)""",
-            (video_id, listing_id, user_id, key, mime, size, duration_s, db.now()),
+            """INSERT INTO listing_videos (id, listing_id, user_id, object_key, mime, size, duration_s, status, created_at,
+                                         source, taken_at, distance_m, accuracy_m)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)""",
+            (video_id, listing_id, user_id, key, mime, size, duration_s, db.now(), p.get("source", "upload"), p.get("taken_at"), p.get("distance_m"), p.get("accuracy_m")),
         )
     return get(video_id)
 
@@ -22,6 +25,15 @@ def get(video_id: str) -> dict | None:
     with db.transaction() as c:
         row = c.execute("SELECT * FROM listing_videos WHERE id = ?", (video_id,)).fetchone()
     return dict(row) if row else None
+
+
+def set_check(video_id: str, label: str, detail: str | None, camera: bool) -> None:
+    """Stores what the file says about AI or editing. A file that says it's AI-made loses the camera mark."""
+    with db.transaction() as c:
+        c.execute(
+            "UPDATE listing_videos SET check_label = ?, check_detail = ?, source = ? WHERE id = ?",
+            (label, detail, "camera" if camera else "upload", video_id),
+        )
 
 
 def mark_ready(video_id: str, size: int) -> dict | None:

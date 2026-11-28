@@ -124,7 +124,24 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE listings ADD COLUMN title_status TEXT")
     for old, new in listing_rules.RENAMED.items():
         conn.execute("UPDATE listings SET category = ? WHERE category = ?", (new, old))
+    # Where each photo came from (capture.py, media_check.py). The phone's position itself is never kept.
+    photo_cols = {r[1] for r in conn.execute("PRAGMA table_info(photos)")}
+    for col, kind in MEDIA_PROOF_COLS:
+        if col not in photo_cols:
+            conn.execute(f"ALTER TABLE photos ADD COLUMN {col} {kind}")
     conn.commit()
+
+
+# "camera" (SmartLand's camera) or "upload"; when it was taken; meters from the pin and the phone's
+# accuracy; what the file says about AI and editing. The same columns are on listing_videos (migration 008).
+MEDIA_PROOF_COLS = (
+    ("source", "TEXT NOT NULL DEFAULT 'upload'"),
+    ("taken_at", "TEXT"),
+    ("distance_m", "INTEGER"),
+    ("accuracy_m", "INTEGER"),
+    ("check_label", "TEXT"),
+    ("check_detail", "TEXT"),
+)
 
 
 def _setup(conn: sqlite3.Connection) -> None:
@@ -487,15 +504,23 @@ def get_photo(photo_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-def add_photo(listing_id: str, sha256: str, mime: str, size: int, alt: str) -> dict:
+def add_photo(listing_id: str, sha256: str, mime: str, size: int, alt: str, proof: dict | None = None) -> dict:
+    """`proof`: source, taken_at, distance_m, accuracy_m, check_label, check_detail. The photo's
+    fingerprint goes into the listing's record, so a swapped photo can't pass for the original."""
     photo_id = secrets.token_urlsafe(9)
+    p = proof or {}
+    now = _now()
     with _lock:
         conn = _db()
         last = conn.execute("SELECT COALESCE(MAX(position), -1) AS p FROM photos WHERE listing_id = ?", (listing_id,)).fetchone()
         conn.execute(
-            "INSERT INTO photos (id, listing_id, sha256, mime, size, alt, position, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (photo_id, listing_id, sha256, mime, size, alt, last["p"] + 1, _now()),
+            """INSERT INTO photos (id, listing_id, sha256, mime, size, alt, position, uploaded_at,
+                                   source, taken_at, distance_m, accuracy_m, check_label, check_detail)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (photo_id, listing_id, sha256, mime, size, alt, last["p"] + 1, now, p.get("source", "upload"), p.get("taken_at"),
+             p.get("distance_m"), p.get("accuracy_m"), p.get("check_label"), p.get("check_detail")),
         )
+        _append_event(conn, listing_id, "photo", {"id": photo_id, "sha256": sha256, "source": p.get("source", "upload"), "distance_m": p.get("distance_m")})
         conn.commit()
     return get_photo(photo_id)
 
@@ -528,3 +553,11 @@ def documents_for_review(status: str = "pending") -> list[dict]:
             (status,),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def log_event(listing_id: str, kind: str, payload: dict) -> None:
+    """Adds a fingerprinted event to a listing's record, for other modules (videos.py)"""
+    with _lock:
+        conn = _db()
+        _append_event(conn, listing_id, kind, payload)
+        conn.commit()

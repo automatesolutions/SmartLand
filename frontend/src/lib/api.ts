@@ -383,11 +383,32 @@ export interface Credibility {
 /** Where the title stands: checked by a reviewer, shown but not checked yet, failed review, or not shown */
 export type TitleState = 'checked' | 'shown' | 'rejected' | 'none'
 
+/** Where a photo or video came from (backend/capture.py, media_check.py) */
+export interface MediaProof {
+  /** camera: taken with SmartLand's camera. upload: chosen from the phone's gallery. */
+  source: 'camera' | 'upload'
+  taken_at: string | null
+  /** Within 1 km of the pin when taken. Null when the phone didn't share where it was. */
+  at_property: boolean | null
+  /** What the file itself says: made or changed with AI, edited in an app, the camera it came from, or nothing */
+  label: 'ai' | 'ai_edited' | 'edited' | 'camera' | 'unknown'
+  detail: string | null
+}
+
+/** From SmartLand's camera: its pass, and where the phone was */
+export interface CaptureInfo {
+  pass: string
+  lat?: number
+  lon?: number
+  accuracy?: number
+}
+
 /** A public photo of the property */
 export interface ListingPhoto {
   id: string
   alt: string
   url: string
+  proof?: MediaProof
 }
 
 /** A walkthrough video. The link expires after an hour, so reload the listing for a fresh one. */
@@ -398,6 +419,7 @@ export interface ListingVideo {
   size: number
   duration_s: number | null
   created_at: string
+  proof?: MediaProof
 }
 
 export interface Listing extends Omit<ListingInput, 'authorized' | 'contact_phone'> {
@@ -434,7 +456,7 @@ export interface ListingSearch {
 /** One change to a listing, fingerprinted together with the one before it */
 export interface ListingEvent {
   seq: number
-  kind: 'listed' | 'price' | 'status' | 'document' | 'review'
+  kind: 'listed' | 'price' | 'status' | 'document' | 'review' | 'photo' | 'video'
   payload: Record<string, unknown>
   created_at: string
   prev_hash: string
@@ -527,12 +549,20 @@ export const listingsApi = {
     form.set('file', file)
     return upload<ListingDocument>(`${lid(id)}/documents`, form, onProgress)
   },
-  uploadPhoto: (id: string, file: File, alt: string, onProgress?: (fraction: number) => void) => {
+  uploadPhoto: (id: string, file: File, alt: string, onProgress?: (fraction: number) => void, capture?: CaptureInfo) => {
     const form = new FormData()
     form.set('alt', alt)
     form.set('file', file)
+    if (capture) {
+      form.set('capture_pass', capture.pass)
+      if (capture.lat !== undefined) form.set('lat', String(capture.lat))
+      if (capture.lon !== undefined) form.set('lon', String(capture.lon))
+      if (capture.accuracy !== undefined) form.set('accuracy', String(capture.accuracy))
+    }
     return upload<ListingPhoto>(`${lid(id)}/photos`, form, onProgress)
   },
+  /** A pass for SmartLand's camera on your own listing, good for 15 minutes */
+  capturePass: (id: string) => request<{ pass: string; minutes: number }>(`${lid(id)}/capture`, { method: 'POST' }),
   /** Counts a visit. Visits by the listing's own team aren't counted. */
   visit: (id: string, ref: Ref) => request<void>(`${lid(id)}/visits`, { method: 'POST', body: JSON.stringify(ref) }),
   /** A buyer's message to the seller. Signed-in buyers get a thread id to read replies. */
@@ -543,11 +573,12 @@ export const listingsApi = {
    * Adds a video in three steps: the server checks the caps and gives an upload
    * link, the file goes straight to storage, then the server checks the file.
    */
-  uploadVideo: async (id: string, file: Blob, durationS: number | null, onProgress?: (fraction: number) => void) => {
+  uploadVideo: async (id: string, file: Blob, durationS: number | null, onProgress?: (fraction: number) => void, capture?: CaptureInfo) => {
     const mime = file.type.split(';')[0]
+    const where = capture ? { capture_pass: capture.pass, lat: capture.lat, lon: capture.lon, accuracy: capture.accuracy } : {}
     const start = await request<{ id: string; upload: { method: string; url: string; headers: Record<string, string> } }>(`${lid(id)}/videos`, {
       method: 'POST',
-      body: JSON.stringify({ mime, size: file.size, duration_s: durationS }),
+      body: JSON.stringify({ mime, size: file.size, duration_s: durationS, ...where }),
     })
     // The storage link carries its own signature: no sign-in token goes to it
     await send<void>(start.upload.method, start.upload.url, file, { auth: false, headers: start.upload.headers }, onProgress)

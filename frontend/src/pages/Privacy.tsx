@@ -58,6 +58,11 @@ export function PrivacyPage() {
           If you post a listing and add a video, anyone can watch it on the listing. We store videos with Cloudflare, in its Asia-Pacific region, outside
           the Philippines. When you remove a video or the listing, we delete the video.
         </p>
+        <p>
+          When you take a photo or video with SmartLand’s camera, your phone sends where it is, if you allow it, so we can tell buyers it was taken at the
+          property. We keep only how far that was from the listing’s pin, never your location itself. We also read what each file says about the camera
+          that took it, editing apps, or AI, and show buyers what we find.
+        </p>
         <p>Record the property, not people who haven’t agreed to be in it. Don’t show the title or other documents. Add those under Documents, where they stay private.</p>
       </Part>
 
