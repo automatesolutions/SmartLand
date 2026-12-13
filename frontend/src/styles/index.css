@@ -303,6 +303,17 @@
   }
 }
 
+/* Scroll reveal (lib/motion.ts useReveal). Only applied when motion is allowed. */
+.reveal-pending {
+  opacity: 0;
+  transform: translateY(16px);
+}
+.reveal-in {
+  transition:
+    opacity var(--sl-dur-slow) var(--sl-ease) var(--reveal-delay, 0s),
+    transform var(--sl-dur-slow) var(--sl-ease) var(--reveal-delay, 0s);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

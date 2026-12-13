@@ -94,6 +94,28 @@ export function readNear(params: URLSearchParams): Near | null {
   return { lat, lon, town: params.get('near') || 'the lot', province: params.get('province') }
 }
 
+// The last town you browsed, so the next visit can start there in one tap.
+// Stays on this device only. Reads are guarded: private mode can block storage.
+const LAST_TOWN = 'smartland:last-town'
+
+export function rememberTown(n: Near) {
+  if (n.town === 'the lot') return
+  try {
+    localStorage.setItem(LAST_TOWN, JSON.stringify(n))
+  } catch {
+    // Not remembering is fine; the search still works
+  }
+}
+
+export function lastTown(): Near | null {
+  try {
+    const n = JSON.parse(localStorage.getItem(LAST_TOWN) ?? 'null') as Near | null
+    return n && Number.isFinite(n.lat) && Number.isFinite(n.lon) && typeof n.town === 'string' ? n : null
+  } catch {
+    return null
+  }
+}
+
 // Schema ----------------------------------------------------------------------
 
 let schemaCache: Promise<ListingSchema> | null = null
@@ -148,4 +170,9 @@ export async function openDocument(listingId: string, docId: string) {
     tab?.close()
     throw err
   }
+}
+
+/** True for a sale listing with no title or proof of rights on it */
+export function titleMissing(listing: Pick<Listing, 'title_state' | 'category'>): boolean {
+  return !categoryByKey(listing.category).rent && listing.title_state === 'none'
 }

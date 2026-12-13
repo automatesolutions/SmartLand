@@ -617,7 +617,7 @@ function BeforeYouBuy({ report }: { report: Report }) {
             <p role="status" className="text-caption text-ink-secondary">
               {loading
                 ? slow
-                  ? 'Still finding the offices. The map service is slow right now.'
+                  ? 'Still finding the offices on the map. Their names and what to ask for are in the list.'
                   : 'Finding the offices on the map.'
                 : places.length > 0
                   ? found?.partial

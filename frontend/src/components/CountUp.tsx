@@ -1,7 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { gsap } from 'gsap'
-// Registers the "apple" ease
-import '../lib/motion'
+import { appleEase } from '../lib/motion'
 
 /**
  * A number that counts up when it first appears and rolls to each new value.
@@ -33,19 +31,17 @@ export function CountUp({
       node.textContent = formatRef.current(value)
       return
     }
-    const state = { n: shown.current }
-    const tween = gsap.to(state, {
-      n: value,
-      duration: 0.9,
-      ease: 'apple',
-      onUpdate: () => {
-        shown.current = state.n
-        node.textContent = formatRef.current(state.n)
-      },
-    })
-    return () => {
-      tween.kill()
+    const from = shown.current
+    const start = performance.now()
+    let frame = 0
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / 900)
+      shown.current = from + (value - from) * appleEase(t)
+      node.textContent = formatRef.current(shown.current)
+      if (t < 1) frame = requestAnimationFrame(step)
     }
+    frame = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(frame)
   }, [value])
 
   return (

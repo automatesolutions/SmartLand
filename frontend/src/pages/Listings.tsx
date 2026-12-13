@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ChevronLeft, ExternalLink, MapPinOff, Plus, RotateCw, Search, SearchX } from 'lucide-react'
+import { ChevronLeft, ExternalLink, MapPin, MapPinOff, Plus, RotateCw, Search, SearchX } from 'lucide-react'
 import { ApiError, geocode, listingsApi, type ListingSearch } from '../lib/api'
-import { CATEGORIES, RADII_KM, categoryBySlug, nearParams, portalSearchUrl, readNear } from '../lib/listings'
+import { CATEGORIES, RADII_KM, categoryBySlug, lastTown, nearParams, portalSearchUrl, readNear, rememberTown } from '../lib/listings'
 import { Button, ButtonLink } from '../components/Button'
 import { ListingCard } from '../components/ListingCard'
+import { useBack } from '../lib/back'
 import { ListingChecks } from '../components/ListingChecks'
 import { MapView } from '../components/Map'
 import type { MapPlace } from '../components/LotMap'
@@ -21,6 +22,7 @@ interface Result {
 /** Type a town to see what's listed around it, without running a price report first */
 function TownSearch({ slug }: { slug: string }) {
   const navigate = useNavigate()
+  const [recent] = useState(lastTown)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>()
@@ -70,6 +72,19 @@ function TownSearch({ slug }: { slug: string }) {
           {busy ? 'Finding the town' : 'Show listings'}
         </Button>
       </form>
+      {recent && (
+        <div className="flex flex-col gap-xs border-t border-hairline pt-lg">
+          <p className="text-caption text-ink-secondary">You last looked around {recent.town}.</p>
+          <ButtonLink
+            to={`/listings${slug ? `/${slug}` : ''}?${nearParams(recent)}`}
+            variant="secondary"
+            className="self-start"
+            icon={<MapPin size={18} aria-hidden />}
+          >
+            Show listings near {recent.town}
+          </ButtonLink>
+        </div>
+      )}
       <p className="text-caption text-ink-secondary">
         Selling or renting out a property?{' '}
         <Link to="/listings/new" className="text-accent">
@@ -85,6 +100,8 @@ export function ListingsPage() {
   const { slug = '' } = useParams()
   const [params] = useSearchParams()
   const navigate = useNavigate()
+  // First page of the visit: Back goes to the town search, not off the site
+  const back = useBack('/listings')
   const category = slug ? categoryBySlug(slug) : undefined
   const near = readNear(params)
   const radius = RADII_KM.includes(Number(params.get('r'))) ? Number(params.get('r')) : 25
@@ -103,6 +120,7 @@ export function ListingsPage() {
         const widest = RADII_KM[RADII_KM.length - 1]
         const wider = data.count === 0 && radius < widest ? (await listingsApi.near({ ...q, radius_km: widest }, controller.signal)).count : null
         setResult({ key, data, wider })
+        rememberTown(near)
       })
       .catch((err) => {
         if ((err as Error).name !== 'AbortError') setFailedKey(key)
@@ -146,7 +164,7 @@ export function ListingsPage() {
         <div className="gutter mx-auto flex max-w-grid flex-col gap-md pb-lg pt-md">
           <button
             type="button"
-            onClick={() => navigate(-1)}
+            onClick={back}
             className="press -ml-xs inline-flex min-h-tap items-center gap-xxs self-start px-xs text-accent"
           >
             <ChevronLeft size={20} aria-hidden />

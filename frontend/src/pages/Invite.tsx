@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { LoaderCircle, MailX, RotateCw } from 'lucide-react'
-import { ApiError, businessApi, errorCopy, type InvitePreview } from '../lib/api'
+import { ApiError, businessApi, requestErrorCopy, type InvitePreview } from '../lib/api'
 import { signOut, useUser } from '../lib/auth'
 import { ROLE_HINT, ROLE_LABEL, pickOrg } from '../lib/business'
 import { formatDate } from '../lib/format'
@@ -73,7 +73,7 @@ export function InvitePage() {
       pickOrg(org_id)
       navigate('/business', { replace: true })
     } catch (e) {
-      setJoinFailure(e instanceof ApiError && e.detail ? e.detail : errorCopy(e).body)
+      setJoinFailure(e instanceof ApiError && e.detail ? e.detail : requestErrorCopy(e).body)
     } finally {
       setBusy(false)
     }

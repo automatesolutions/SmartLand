@@ -37,7 +37,7 @@ const TITLES: [RegExp, string][] = [
   [/^\/account/, 'Account · SmartLand'],
   [/^\/listings\/new/, 'Post a listing · SmartLand'],
   [/^\/listings\/mine/, 'Your listings · SmartLand'],
-  [/^\/listings\//, 'Listings · SmartLand'],
+  [/^\/listings(\/|$)/, 'Listings · SmartLand'],
   [/^\/listing\//, 'Listing · SmartLand'],
   [/^\/reviews/, 'Document reviews · SmartLand'],
   [/^\/business\/new/, 'Create a business account · SmartLand'],

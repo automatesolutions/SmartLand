@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { CalendarClock, Columns3, List, LoaderCircle, MessageCircle, Plus, UserRound, X } from 'lucide-react'
-import { ApiError, crmApi, errorCopy, type Crm, type LeadSummary, type Org, type Stage } from '../../lib/api'
+import { ApiError, crmApi, requestErrorCopy, type Crm, type LeadSummary, type Org, type Stage } from '../../lib/api'
 import { useUser } from '../../lib/auth'
 import { canWorkLeads, followUpLabel, today, useCrm, useCurrentOrg, useMyOrgs } from '../../lib/business'
 import { sourceLabel } from '../../lib/utm'
@@ -207,7 +207,7 @@ function AddLead({ org, crm, onClose }: { org: Org; crm: Crm; onClose: () => voi
       })
       navigate(`/business/leads/${lead.id}`)
     } catch (err) {
-      setError(err instanceof ApiError && err.kind === 'invalid' ? (err.detail ?? 'Check the phone number and email.') : errorCopy(err).body)
+      setError(err instanceof ApiError && err.kind === 'invalid' ? (err.detail ?? 'Check the phone number and email.') : requestErrorCopy(err).body)
       setBusy(false)
     }
   }

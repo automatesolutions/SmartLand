@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Circle, FileVideo, LoaderCircle, Square, Trash2, Video } from 'lucide-react'
-import { ApiError, errorCopy, listingsApi, type CaptureInfo, type Listing, type ListingSchema, type ListingVideo } from '../lib/api'
+import { ApiError, requestErrorCopy, listingsApi, type CaptureInfo, type Listing, type ListingSchema, type ListingVideo } from '../lib/api'
 import { startCapture } from '../lib/capture'
 import { Button } from './Button'
 import { ProofBadge } from './Proof'
@@ -292,7 +292,7 @@ export function VideoManager({ listing, schema, onAdded }: { listing: Listing; s
       onAdded(await listingsApi.uploadVideo(listing.id, blob, seconds, setProgress, taken))
       setDone(true)
     } catch (err) {
-      setError(err instanceof ApiError && err.detail ? err.detail : `${errorCopy(err).title}. Try again.`)
+      setError(err instanceof ApiError && err.detail ? err.detail : `${requestErrorCopy(err).title}. Try again.`)
     } finally {
       setProgress(null)
     }

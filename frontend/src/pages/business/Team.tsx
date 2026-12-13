@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Check, ChevronLeft, Copy, LoaderCircle, UserRound } from 'lucide-react'
-import { ApiError, businessApi, errorCopy, type Invite, type InviteRole, type Member, type Org } from '../../lib/api'
+import { ApiError, businessApi, requestErrorCopy, type Invite, type InviteRole, type Member, type Org } from '../../lib/api'
 import { useUser } from '../../lib/auth'
 import { ROLE_HINT, ROLE_LABEL, canManage, useCurrentOrg, useMyOrgs } from '../../lib/business'
 import { formatDate } from '../../lib/format'
@@ -53,7 +53,7 @@ function InviteForm({ org, onInvited }: { org: Org; onInvited: () => void }) {
       setEmail('')
       onInvited()
     } catch (err) {
-      setFailure(err instanceof ApiError && err.detail && (err.kind === 'conflict' || err.kind === 'invalid') ? err.detail : errorCopy(err).body)
+      setFailure(err instanceof ApiError && err.detail && (err.kind === 'conflict' || err.kind === 'invalid') ? err.detail : requestErrorCopy(err).body)
     } finally {
       setBusy(false)
     }
@@ -134,7 +134,7 @@ function MemberRow({
       await fn()
       onChanged(left)
     } catch (err) {
-      setFailure(err instanceof ApiError && err.detail ? err.detail : errorCopy(err).body)
+      setFailure(err instanceof ApiError && err.detail ? err.detail : requestErrorCopy(err).body)
     } finally {
       setBusy(false)
       setConfirm(false)

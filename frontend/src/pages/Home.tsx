@@ -1,7 +1,10 @@
-import { useRef } from 'react'
-import { BadgeCheck, FileText, UserRound } from 'lucide-react'
+import { useRef, useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { BadgeCheck, FileText, Search, UserRound } from 'lucide-react'
 import { InstallAppButton } from '../components/InstallAppButton'
-import { ButtonLink } from '../components/Button'
+import { Button, ButtonLink } from '../components/Button'
+import { TextField } from '../components/Fields'
+import { useSavedReports } from '../lib/reports'
 import { GRADE_ORDER, gradeInfo } from '../lib/format'
 import { useReveal } from '../lib/motion'
 
@@ -20,7 +23,7 @@ const DIRECT = [
   },
   {
     icon: BadgeCheck,
-    title: 'Licensed brokers welcome. Unlicensed middlemen aren’t.',
+    title: 'Brokers show their PRC license',
     body: 'Brokers must give their PRC license number. It’s on every listing they post, so you can look it up.',
   },
   {
@@ -36,9 +39,45 @@ const STEPS = [
   { n: '03', title: 'Read the report', body: 'See the price, nearby reference prices, and the grade. Save, share, or download it.' },
 ]
 
+/** The first task on the first screen: type a place and go straight to the check */
+function HeroSearch() {
+  const navigate = useNavigate()
+  const [query, setQuery] = useState('')
+  function onSubmit(ev: FormEvent) {
+    ev.preventDefault()
+    const q = query.trim()
+    // Nothing typed: open the map, where you can pin the lot instead
+    navigate(q ? `/check?${new URLSearchParams({ q })}` : '/check')
+  }
+  return (
+    <form role="search" onSubmit={onSubmit} className="flex w-full max-w-form flex-col gap-sm pt-xs text-left">
+      <TextField
+        label="Where is the land?"
+        hint="A city, town, or barangay. You can pin the exact lot on the next screen."
+        search
+        type="search"
+        placeholder="Sabang, Lipa, Batangas"
+        autoComplete="address-level2"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      <div className="flex flex-col items-stretch gap-sm xs:flex-row xs:items-center">
+        <Button type="submit" icon={<Search size={18} aria-hidden />}>
+          Check a location
+        </Button>
+        <ButtonLink to="/listings" variant="secondary">
+          Find listings by town
+        </ButtonLink>
+      </div>
+    </form>
+  )
+}
+
 export function HomePage() {
   const pageRef = useRef<HTMLDivElement>(null)
   useReveal(pageRef)
+  // Only people with something saved get a way back to it
+  const hasSaved = useSavedReports().length > 0
 
   return (
     <div ref={pageRef}>
@@ -51,11 +90,11 @@ export function HomePage() {
           <p data-reveal className="max-w-prose text-lead font-regular">
             Know what land is worth before you buy, and deal with owners and licensed brokers who show their papers.
           </p>
-          <div data-reveal className="flex flex-col items-stretch gap-sm pt-xs xs:flex-row xs:items-center">
-            <ButtonLink to="/check">Check a location</ButtonLink>
-            <ButtonLink to="/reports" variant="secondary">
-              See saved reports
-            </ButtonLink>
+          <p data-reveal className="text-tagline font-semibold">
+            Licensed brokers welcome. Unlicensed middlemen aren’t.
+          </p>
+          <div data-reveal className="flex w-full justify-center">
+            <HeroSearch />
           </div>
         </div>
         <div className="mt-xl flex min-h-[42vh] flex-1 sm:mt-xxl sm:min-h-[52vh]">
@@ -108,9 +147,11 @@ export function HomePage() {
           </p>
           <div data-reveal className="flex flex-col items-stretch gap-sm pt-md xs:flex-row">
             <ButtonLink to="/check">Check a location</ButtonLink>
-            <ButtonLink to="/reports" variant="on-tile">
-              See saved reports
-            </ButtonLink>
+            {hasSaved && (
+              <ButtonLink to="/reports" variant="on-tile">
+                See saved reports
+              </ButtonLink>
+            )}
           </div>
         </div>
         <ul className="gutter mx-auto mt-xxl grid max-w-grid gap-xxl text-center md:grid-cols-3">
@@ -191,11 +232,13 @@ export function HomePage() {
       <section className="bg-tile py-xxl text-center text-on-tile sm:py-section">
         <div data-reveal className="gutter mx-auto flex max-w-reading flex-col items-center gap-md">
           <h2 className="text-display-md sm:text-display-lg">Have a lot in mind?</h2>
-          <p className="text-lead font-regular text-on-tile-secondary">Check a city, town, or barangay. The report takes a few seconds.</p>
+          <p className="text-lead font-regular text-on-tile-secondary">
+            Check its price before you talk money, then see who else is selling nearby.
+          </p>
           <div className="flex flex-col items-stretch gap-sm pt-xs xs:flex-row">
             <ButtonLink to="/check">Check a location</ButtonLink>
-            <ButtonLink to="/reports" variant="on-tile">
-              See saved reports
+            <ButtonLink to="/listings" variant="on-tile">
+              Find listings by town
             </ButtonLink>
           </div>
         </div>

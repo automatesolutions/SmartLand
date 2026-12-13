@@ -93,6 +93,12 @@ def composite_scores(f: dict) -> dict:
     }
 
 
+# The backend gives up on /locate after 20 s. Everything after finding the place
+# shares what's left of this budget, so a slow Nominatim queue shortens the map
+# survey instead of pushing the whole answer past the backend's limit.
+LOCATE_BUDGET = 17
+
+
 @app.get("/locate")
 async def locate(
     q: str | None = Query(default=None, min_length=2, max_length=200),
@@ -101,7 +107,10 @@ async def locate(
     lon: float | None = Query(default=None, ge=116.0, le=127.0),
 ):
     """Finds a place by name or by a pinned point, and fills in the scoring factors
-    from map, elevation, regional, and news data"""
+    from map, elevation, regional, and news data. `partial` is true when news or
+    elevation weren't back in time; the factors then lean on estimates."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + LOCATE_BUDGET
     if lat is not None and lon is not None:
         place = await geocoder.reverse(lat, lon)
     elif q:
@@ -113,13 +122,26 @@ async def locate(
 
     lat, lon = place["lat"], place["lon"]
     news_place = place.get("locality") or place["name"]
+    # At least 2 s, so a slow geocode still leaves room for a quick survey
+    remaining = max(2.0, deadline - loop.time())
+    skipped: list[str] = []
+
+    async def within(coro, label: str, default):
+        try:
+            return await asyncio.wait_for(coro, remaining)
+        except asyncio.TimeoutError:
+            skipped.append(label)
+            return default
+
     osm, elev, articles = await asyncio.gather(
         # Public Overpass mirrors often queue for 15 to 25 s. Past this budget the
         # factors use estimates, and the survey finishes in the background for the report.
-        osm_collector.collect(lat, lon, budget=15),
-        geocoder.elevation(lat, lon),
-        news_collector.headlines(news_place, place.get("province")),
+        osm_collector.collect(lat, lon, budget=min(15.0, remaining)),
+        within(geocoder.elevation(lat, lon), "elevation", None),
+        within(news_collector.headlines(news_place, place.get("province")), "news", []),
     )
+    if skipped:
+        logger.info(f"/locate skipped {', '.join(skipped)} to stay within {LOCATE_BUDGET}s")
 
     closest, d0 = nearest(lat, lon, 1)[0]
     typical = pricing.typical_factors(*pricing.baseline_for(closest.tier, d0, place.get("kind") == "center"))
@@ -159,6 +181,7 @@ async def locate(
         "amenities": amenities,
         "osm_counts": osm["counts"] if osm else None,
         "news": {"articles": articles, "analysis": extract_news_insights(headline_text)},
+        "partial": bool(skipped) or osm is None,
     }
 
 

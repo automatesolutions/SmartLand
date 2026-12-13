@@ -125,7 +125,7 @@ Cloud Run's disk is wiped on every deploy and whenever the app sits idle, and it
 Without a bucket, the database and uploads sit in `/tmp` and reset often. With one, they last:
 
 - **Database.** [Litestream](https://litestream.io) copies every change to `gs://<bucket>/db` within about a second, and restores the database from there when the app starts (`backend/start.sh`).
-- **Uploaded files.** Documents go straight to `gs://<bucket>/uploads/`, named by their SHA-256 (`backend/storage.py`). The bucket stays private: files are served only through the backend, which checks who's asking.
+- **Uploaded files.** Listing documents and listing photos go straight to `gs://<bucket>/uploads/` (photos under `uploads/photos/`), named by their SHA-256 (`backend/storage.py`). The bucket stays private: files are served only through the backend, which checks who's asking. Listing videos go to Cloudflare R2 instead (`backend/video_storage.py`).
 
 One-time setup (this creates a paid resource, a few cents a month at SmartLand's size):
 
@@ -143,6 +143,16 @@ $env:SMARTLAND_BUCKET = "smartland-data-510911"
 | `UPLOAD_DIR` | Folder for uploaded files when no bucket is set. Default `uploads/` next to the database |
 | `STORAGE_BUCKET` | Keep uploaded files in this Cloud Storage bucket instead (`STORAGE_PREFIX`, default `uploads`) |
 | `LITESTREAM_REPLICA_URL` | Copy the database here, for example `gcs://my-bucket/db` |
+
+With `SMARTLAND_BUCKET` set, `deploy.ps1` sets exactly these on the web app:
+
+```
+DATABASE_PATH=/data/smartland.db
+STORAGE_BUCKET=<bucket>
+LITESTREAM_REPLICA_URL=gcs://<bucket>/db
+```
+
+When the app starts, it logs a warning that begins "Data won't last" if the database or uploads are under `/tmp`, or if it runs on Cloud Run without Litestream or a bucket. Check the first lines of the Cloud Run logs after a deploy.
 
 ## Design
 

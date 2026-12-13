@@ -9,7 +9,7 @@ import {
   LoaderCircle,
   LocateFixed,
   MapPin,
-  MousePointerClick,
+  Pointer,
   Newspaper,
   RotateCcw,
   Route,
@@ -136,7 +136,7 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 }
 
 const STEPS: { icon: LucideIcon; title: string; body: string }[] = [
-  { icon: MousePointerClick, title: 'Pin the lot', body: 'Click the map where the lot is, or search for the place.' },
+  { icon: Pointer, title: 'Pin the lot', body: 'Tap the map where the lot is, or search for the place.' },
   { icon: SlidersHorizontal, title: 'Check the values', body: 'We fill them in from map and regional data. Change any you know better.' },
   { icon: FileText, title: 'Open the report', body: 'Price per sqm, a growth grade, and the offices to visit before you buy.' },
 ]
@@ -261,7 +261,9 @@ function LiveEstimate({ preview, updating, failed, className = '' }: { preview: 
 export function CheckPage() {
   const navigate = useNavigate()
   const prefill = (useLocation().state as { input?: AnalyzeInput } | null)?.input
-  const [location, setLocation] = useState(prefill?.location ?? '')
+  // /check?q=Lipa comes from the search on the home page
+  const [params] = useSearchParams()
+  const [location, setLocation] = useState(prefill?.location ?? params.get('q')?.trim() ?? '')
   const [data, setData] = useState<AnalyzeInput['data']>(prefill?.data ?? DEFAULT_DATA)
   // Coming back from a report keeps its values, so treat them all as the person's own
   const [touched, setTouched] = useState<Set<FactorKey>>(() => new Set(prefill ? FACTORS.map((f) => f.key) : []))
@@ -280,15 +282,19 @@ export function CheckPage() {
 
   useEffect(() => () => abortRef.current?.abort(), [])
 
-  // /check?lat=&lon= opens with that spot pinned, such as from a listing's "Check this spot"
-  const [params] = useSearchParams()
-  const pinnedFromUrl = useRef(false)
+  // /check?lat=&lon= opens with that spot pinned, such as from a listing's "Check this spot".
+  // /check?q= finds the place by name instead.
+  // No once-only guard: in development React runs this twice, and the first
+  // lookup is aborted by the unmount cleanup above, so the second must start
   useEffect(() => {
-    if (pinnedFromUrl.current || !params.get('lat') || !params.get('lon')) return
+    if (!params.get('lat') || !params.get('lon')) {
+      if (prefill || location.trim().length < 2) return
+      void findPlace(newController().signal)
+      return
+    }
     const lat = Number(params.get('lat'))
     const lon = Number(params.get('lon'))
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return
-    pinnedFromUrl.current = true
     void onPin(lat, lon)
     // Runs once on arrival; later pins come from the map
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -607,8 +613,8 @@ export function CheckPage() {
 
         {!pin && !finding && (
           <p className="frosted pointer-events-none absolute bottom-lg left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-xs whitespace-nowrap rounded-pill px-md py-xs text-caption text-ink">
-            <MousePointerClick size={16} aria-hidden />
-            Click the map to put a pin on the lot
+            <Pointer size={16} aria-hidden />
+            Tap the map to put a pin on the lot
           </p>
         )}
 
@@ -685,7 +691,7 @@ export function CheckPage() {
 
         <div className="frosted sticky bottom-0 z-20 flex flex-col gap-xs border-t border-hairline px-md pt-sm pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between sm:px-lg lg:px-xl">
           <p className="hidden text-caption text-ink-secondary sm:block">
-            {previewReady ? 'Opens at once. Nothing is saved until you choose to.' : 'Takes a few seconds. Nothing is saved until you choose to.'}
+            {previewReady ? 'Opens at once. Nothing is saved until you choose to.' : 'Nothing is saved until you choose to.'}
           </p>
           <Button
             type="submit"
@@ -706,7 +712,7 @@ export function CheckPage() {
             ? 'Updating the values for the pinned spot.'
             : `Finding ${location.trim()}.`
           : loading
-            ? `Checking ${location.trim()}. This takes a few seconds.`
+            ? `Checking ${location.trim()}.`
             : previewReady && preview
               ? `Estimated ${formatPeso(preview.result.predicted_price_sqm)} per square meter for ${location.trim()}.`
               : fresh && lookup

@@ -5,6 +5,7 @@ import { useTheme, type ThemeChoice } from '../lib/theme'
 import { useUser } from '../lib/auth'
 import { MESSAGES_READ, messagesApi, workspaceApi } from '../lib/api'
 import { WORKSPACE_READ, useVisibleInterval } from '../lib/workspace'
+import { useSavedReports } from '../lib/reports'
 import { ButtonLink } from './Button'
 
 const THEME_LABEL: Record<ThemeChoice, string> = {
@@ -105,6 +106,8 @@ function GlobalNav() {
   const { pathname } = useLocation()
   const unread = useUnreadMessages(pathname)
   const teamUnread = useTeamUnread(pathname)
+  // Saved reports earn a nav spot once there's something saved; the footer always links them
+  const hasSaved = useSavedReports().length > 0
   // The tray belongs to the page it was opened on, so navigating closes it
   const [openOn, setOpenOn] = useState<string | null>(null)
   const open = openOn === pathname
@@ -113,7 +116,7 @@ function GlobalNav() {
     { to: '/listings', label: 'Listings' },
     { to: '/listings/new', label: 'Post a listing' },
     { to: '/check', label: 'Check a price' },
-    { to: '/reports', label: 'Saved' },
+    ...(hasSaved ? [{ to: '/reports', label: 'Saved' }] : []),
     ...(user
       ? [
           { to: '/messages', label: unread ? `Messages (${unread} new)` : 'Messages' },
@@ -202,17 +205,32 @@ const SUBNAV_TITLES: [RegExp, string][] = [
   [/^\/privacy/, 'Privacy notice'],
 ]
 
+/**
+ * The SubNav's one button: the next thing people on this page usually want.
+ * Null where the page already has that button, so it isn't shown twice.
+ */
+function subNavAction(pathname: string, search: string): { to: string; label: string } | null {
+  if (pathname.startsWith('/check') || pathname.startsWith('/listings/new') || pathname.startsWith('/listings/mine')) return null
+  if (pathname === '/listings' || pathname.startsWith('/listings/')) {
+    // Results pages (with a town) have their own Post button; the town search links to it
+    return new URLSearchParams(search).has('lat') ? null : { to: '/listings/new', label: 'Post a listing' }
+  }
+  if (pathname.startsWith('/listing/')) return { to: '/listings', label: 'Find listings by town' }
+  return { to: '/check', label: 'Check a location' }
+}
+
 function SubNav() {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   if (pathname === '/') return null
   const title = SUBNAV_TITLES.find(([re]) => re.test(pathname))?.[1] ?? 'SmartLand'
+  const action = subNavAction(pathname, search)
   return (
     <div className="frosted print:hidden sticky top-[calc(var(--spacing-nav)+env(safe-area-inset-top))] z-40">
       <div className="gutter mx-auto flex h-subnav max-w-grid items-center justify-between gap-sm">
         <p className="truncate text-tagline font-semibold">{title}</p>
-        {pathname !== '/check' && (
-          <ButtonLink to="/check" className="shrink-0">
-            Check a location
+        {action && (
+          <ButtonLink to={action.to} className="shrink-0">
+            {action.label}
           </ButtonLink>
         )}
       </div>
@@ -275,7 +293,8 @@ function Footer() {
             </div>
           ))}
         </div>
-        <div className="flex flex-col gap-xs border-t border-hairline pt-lg text-fine-print text-ink-disabled xs:flex-row xs:justify-between">
+        {/* ink-secondary, not ink-disabled: small text on parchment needs 4.5:1 (DESIGN.md) */}
+        <div className="flex flex-col gap-xs border-t border-hairline pt-lg text-fine-print text-ink-secondary xs:flex-row xs:justify-between">
           <p>Copyright © {YEAR} SmartLand. All rights reserved. Prices in Philippine pesos.</p>
           <p>Map data © OpenStreetMap contributors · Icons by Lucide</p>
         </div>

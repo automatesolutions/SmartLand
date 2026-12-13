@@ -192,7 +192,7 @@ export function AccountPage() {
             : kind === 'rate-limited'
               ? 'Too many tries. Wait a few minutes, then try again.'
               : kind === 'offline'
-                ? "We couldn't reach SmartLand. Check that the backend is running, then try again."
+                ? "We couldn't reach SmartLand. Check your internet connection, then try again."
                 : 'Something went wrong on our side. Try again in a moment.',
       )
     } finally {
@@ -213,8 +213,8 @@ export function AccountPage() {
           <h1 className="text-display-md sm:text-display-lg">{user ? 'Your account' : mode === 'login' ? 'Sign in' : 'Create an account'}</h1>
           {!user && (
             <p className="text-ink-secondary">
-              An account keeps your saved reports on every device and lets you share them with a link. You can check
-              locations without one.
+              An account lets you post a listing and manage it, message sellers, and keep your saved reports on every device. You
+              can check locations without one.
             </p>
           )}
         </header>

@@ -132,7 +132,7 @@ export function NearbyPlaces({ report }: { report: Report }) {
       ) : !found ? (
         <div aria-busy className="flex flex-col gap-sm">
           <p role="status" className="text-caption text-ink-secondary">
-            {slow ? 'Still looking. The map service is slow right now, so this can take up to 20 seconds.' : 'Finding places near the lot. This usually takes a few seconds.'}
+            {slow ? 'Still looking up nearby places. You can read the rest of the report.' : 'Finding places near the lot.'}
           </p>
           <div className="flex flex-wrap gap-xs">
             {KINDS.map((k) => (

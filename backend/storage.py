@@ -83,5 +83,31 @@ def _make():
     return LocalStorage(root)
 
 
+def durability_warnings() -> list[str]:
+    """What will be lost on the next deploy or idle shutdown. Cloud Run (K_SERVICE
+    is set) wipes the container's disk, so there the database needs a Litestream
+    copy and files need a bucket. Locally the disk keeps both."""
+    def posix(path: str) -> str:
+        # Without the drive letter, so /tmp reads the same when tests run on Windows
+        return os.path.splitdrive(os.path.abspath(path))[1].replace("\\", "/")
+
+    warnings = []
+    db_path = posix(store.DATABASE_PATH)
+    on_cloud_run = bool(os.getenv("K_SERVICE"))
+    if db_path.startswith("/tmp/"):
+        warnings.append(f"DATABASE_PATH is {db_path}, under /tmp. Accounts, listings, and saved reports are lost on restart.")
+    elif on_cloud_run and not os.getenv("LITESTREAM_REPLICA_URL"):
+        warnings.append("LITESTREAM_REPLICA_URL is not set. On Cloud Run the database is lost on every deploy and idle shutdown.")
+    if isinstance(files, LocalStorage):
+        root = posix(files.root)
+        if root.startswith("/tmp/"):
+            warnings.append(f"Uploads go to {root}, under /tmp. Documents and listing photos are lost on restart. Set STORAGE_BUCKET.")
+        elif on_cloud_run:
+            warnings.append("STORAGE_BUCKET is not set. On Cloud Run, documents and listing photos are lost on every deploy and idle shutdown.")
+    return warnings
+
+
 files = _make()
 logger.info(f"Uploaded files are kept in the {files.describe()}")
+for _w in durability_warnings():
+    logger.warning(f"Data won't last: {_w} See README.md, Keep data between deploys.")

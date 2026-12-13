@@ -380,7 +380,7 @@ export interface Credibility {
   items: { key: string; label: string; points: number; max: number; state: 'verified' | 'uploaded' | 'rejected' | 'missing' | 'complete' | 'partial' }[]
 }
 
-/** Where the title stands: checked by a reviewer, shown but not checked yet, failed review, or not shown */
+/** Where the title stands: checked by a reviewer, uploaded and waiting for review, failed review, or not shown */
 export type TitleState = 'checked' | 'shown' | 'rejected' | 'none'
 
 /** Where a photo or video came from (backend/capture.py, media_check.py) */
@@ -420,6 +420,14 @@ export interface ListingVideo {
   duration_s: number | null
   created_at: string
   proof?: MediaProof
+}
+
+export interface ListingEstimate {
+  /** Null when the model has no price for this spot */
+  predicted_price_sqm: number | null
+  price_low: number | null
+  price_high: number | null
+  confidence: 'high' | 'medium' | 'low' | null
 }
 
 export interface Listing extends Omit<ListingInput, 'authorized' | 'contact_phone'> {
@@ -537,6 +545,10 @@ export const listingsApi = {
     return request<ListingSearch>(`/api/listings?${params}`, {}, signal)
   },
   get: (id: string, signal?: AbortSignal) => request<Listing>(lid(id), {}, signal),
+  /** SmartLand's land price for the listing's pin (backend caches it per pin) */
+  estimate: (id: string, signal?: AbortSignal) => request<ListingEstimate>(`${lid(id)}/estimate`, {}, signal),
+  /** The seller's number. Needs sign-in; the listing itself doesn't carry it. */
+  phone: (id: string) => request<{ phone: string }>(`${lid(id)}/phone`),
   record: (id: string, signal?: AbortSignal) => request<{ intact: boolean; events: ListingEvent[] }>(`${lid(id)}/record`, {}, signal),
   mine: () => request<Listing[]>('/api/listings/mine'),
   create: (input: ListingInput) => request<Listing>('/api/listings', { method: 'POST', body: JSON.stringify(input) }),
@@ -827,13 +839,14 @@ export const api = {
   sharedReport: <T>(token: string) => request<T>(`/api/shared/${encodeURIComponent(token)}`),
 }
 
+/** Error copy for the price check and reports. Listings, documents, and accounts use requestErrorCopy. */
 export function errorCopy(err: unknown): { title: string; body: string } {
   const kind = err instanceof ApiError ? err.kind : 'server'
   switch (kind) {
     case 'offline':
       return {
         title: "We couldn't reach SmartLand",
-        body: 'The pricing service is not answering. Check that the backend and AI service are running, then try again.',
+        body: 'Check your internet connection, then try again.',
       }
     case 'slow':
       return {
@@ -858,8 +871,33 @@ export function errorCopy(err: unknown): { title: string; body: string } {
     default:
       return {
         title: "We couldn't finish this report",
-        body: 'The pricing service had a problem. Try again in a moment.',
+        body: 'Something went wrong on our side. Try again in a moment.',
       }
+  }
+}
+
+/** Error copy for listings, documents, photos, accounts, and business pages */
+export function requestErrorCopy(err: unknown): { title: string; body: string } {
+  const kind = err instanceof ApiError ? err.kind : 'server'
+  switch (kind) {
+    case 'offline':
+      return { title: "We couldn't reach SmartLand", body: 'Check your internet connection, then try again. Nothing you entered is lost.' }
+    case 'slow':
+      return { title: 'This is taking longer than usual', body: 'Try again in a minute. Nothing you entered is lost.' }
+    case 'rate-limited':
+      return { title: 'Too many tries in a short time', body: 'Wait a few minutes, then try again.' }
+    case 'invalid':
+      return { title: "Some details weren't accepted", body: 'Check what you entered, then try again.' }
+    case 'unauthorized':
+      return { title: "You're signed out", body: 'Sign in again, then try again.' }
+    case 'forbidden':
+      return { title: "You can't make this change", body: 'Only the person who posted it, or their business account, can.' }
+    case 'not-found':
+      return { title: "We couldn't find this", body: 'It may have been removed. Go back and reload the page.' }
+    case 'conflict':
+      return { title: 'This changed in the meantime', body: 'Reload the page to see the latest, then try again.' }
+    default:
+      return { title: 'Something went wrong on our side', body: 'Try again in a moment. Nothing you entered is lost.' }
   }
 }
 

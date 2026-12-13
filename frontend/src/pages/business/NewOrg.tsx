@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { LoaderCircle } from 'lucide-react'
-import { ApiError, businessApi, errorCopy, type OrgKind } from '../../lib/api'
+import { ApiError, businessApi, requestErrorCopy, type OrgKind } from '../../lib/api'
 import { KIND_LABEL, pickOrg } from '../../lib/business'
 import { useUser } from '../../lib/auth'
 import { Button } from '../../components/Button'
@@ -39,7 +39,7 @@ export function NewOrgPage() {
       pickOrg(org.id)
       navigate('/business')
     } catch (err) {
-      setFailure(err instanceof ApiError && err.kind === 'invalid' && err.detail ? err.detail : errorCopy(err).body)
+      setFailure(err instanceof ApiError && err.kind === 'invalid' && err.detail ? err.detail : requestErrorCopy(err).body)
     } finally {
       setBusy(false)
     }

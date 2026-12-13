@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Camera, ChevronLeft, ChevronRight, ImagePlus, LoaderCircle, Trash2 } from 'lucide-react'
-import { ApiError, errorCopy, listingsApi, type CaptureInfo, type Listing, type ListingPhoto, type ListingSchema } from '../lib/api'
+import { ApiError, requestErrorCopy, listingsApi, type CaptureInfo, type Listing, type ListingPhoto, type ListingSchema } from '../lib/api'
 import { startCapture } from '../lib/capture'
 import { Button } from './Button'
 import { ProofBadge } from './Proof'
@@ -136,7 +136,7 @@ export function PhotoManager({ listing, schema, onChange }: { listing: Listing; 
       setCapture(null)
       setAlt('')
     } catch (err) {
-      setError(err instanceof ApiError && err.detail ? err.detail : `${errorCopy(err).title}. Try again.`)
+      setError(err instanceof ApiError && err.detail ? err.detail : `${requestErrorCopy(err).title}. Try again.`)
     } finally {
       setProgress(null)
     }

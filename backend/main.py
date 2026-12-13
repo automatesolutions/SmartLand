@@ -229,9 +229,11 @@ async def ai_locate(query: str | None = None, lat: float | None = None, lon: flo
         return None
     res.raise_for_status()
     located = res.json()
-    # Without OpenStreetMap's survey the factors are estimates; keep those
-    # briefly, so a later lookup picks up the measured values
-    _lookups.set(key, located, HOUR if located.get("osm_counts") is not None else 120)
+    # Without OpenStreetMap's survey (or with news or elevation skipped for
+    # time) the answer is partly estimates; keep it briefly, so a later lookup
+    # picks up the measured values
+    complete = located.get("osm_counts") is not None and not located.get("partial")
+    _lookups.set(key, located, HOUR if complete else 120)
     return located
 
 
@@ -708,13 +710,73 @@ async def get_listing(listing_id: str, user: dict | None = Depends(optional_user
     # The org's owner and admins manage its listings like their own
     if user and not listing["mine"] and listing.get("org_id"):
         listing["mine"] = permissions.may(user, "listing.edit_any", listing["org_id"])
-    out = _with_trust(listing, user)
+    # The seller's number isn't in the page: buyers ask for it with /phone, so
+    # listings can't be scraped into a contact list
+    out = _with_trust(listing, user, phone=bool(listing["mine"]))
     out["videos"] = videos.views(listing_id)
     # The seller's team, and reviewers who take down what breaks the rules
     out["can_remove_videos"] = bool(listing["mine"] or is_admin(user))
     if listing["mine"]:
         out["video_space_left_mb"] = videos.space_left_mb(user["id"])
     return out
+
+
+@app.get("/api/listings/{listing_id}/phone")
+@limiter.limit("30/hour")
+async def listing_phone(request: Request, listing_id: str, user: dict = Depends(authenticate)):
+    """The seller's phone number, for signed-in people only and a limited number
+    of times an hour. Sold or paused listings don't give it out."""
+    listing = store.get_listing(listing_id, user["id"])
+    if listing is None:
+        raise HTTPException(status_code=404, detail="This listing was removed or never existed")
+    if listing["status"] != "active" and not listing["mine"]:
+        raise HTTPException(status_code=404, detail="This listing isn't taking calls")
+    return {"phone": listing["contact_phone"]}
+
+
+async def ai_predict(payload: dict) -> dict:
+    async with httpx.AsyncClient(timeout=LOOKUP_TIMEOUT) as client:
+        res = await client.post(AI_SERVICE_URL, json=payload)
+    res.raise_for_status()
+    return res.json()
+
+
+@app.get("/api/listings/{listing_id}/estimate")
+@limiter.limit("120/15minute")
+async def listing_estimate(request: Request, listing_id: str):
+    """SmartLand's land price for the listing's pin, to sit next to the asking
+    price. The same lookup and model as the Check page, with the found values."""
+    listing = store.get_listing(listing_id)
+    if listing is None:
+        raise HTTPException(status_code=404, detail="This listing was removed or never existed")
+    key = ("estimate", *_point(listing["lat"], listing["lon"]))
+    cached = _lookups.get(key)
+    if cached is not None:
+        return cached
+    try:
+        located = await ai_locate(lat=listing["lat"], lon=listing["lon"])
+        if located is None:
+            raise HTTPException(status_code=404, detail="There's no land data for this pin")
+        place = located["place"]
+        payload = {
+            **located["factors"],
+            "news_text": ". ".join(a["title"] for a in located["news"]["articles"]),
+            "lat": place["lat"],
+            "lon": place["lon"],
+            "place_kind": place.get("kind", "site"),
+            "measured": "openstreetmap" in located["sources"].values(),
+        }
+        ai = await ai_predict(payload)
+    except httpx.TimeoutException:
+        logger.warning("Timed out in /api/listings/estimate")
+        raise HTTPException(status_code=504, detail=SLOW_DETAIL)
+    except httpx.HTTPError as e:
+        logger.error(f"Error in /api/listings/estimate: {e}")
+        raise HTTPException(status_code=502, detail="Pricing service unavailable")
+    found = {k: ai.get(k) for k in ("predicted_price_sqm", "price_low", "price_high", "confidence")}
+    complete = located.get("osm_counts") is not None and not located.get("partial")
+    _lookups.set(key, found, HOUR if complete else 120)
+    return found
 
 
 @app.get("/api/listings/{listing_id}/record")

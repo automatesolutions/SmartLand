@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import { MapPin } from 'lucide-react'
 import type { Listing } from '../lib/api'
 import { formatPeso } from '../lib/format'
-import { categoryByKey, formatArea, km, listingPrice, pricePerSqm } from '../lib/listings'
+import { categoryByKey, formatArea, km, listingPrice, pricePerSqm, titleMissing } from '../lib/listings'
 import { CredibilityChip, TrustBadges } from './Trust'
 
 /** One listing in a list. `n` matches its marker on the map. */
@@ -44,6 +44,7 @@ export function ListingCard({ listing, n }: { listing: Listing; n?: number }) {
         {listing.status === 'sold' && <span className="text-caption font-semibold">Sold</span>}
         <span className="flex flex-col gap-xxs pt-xxs">
           <TrustBadges listing={listing} />
+          {titleMissing(listing) && <span className="text-caption text-caution">Hidden title. Ask why before you call.</span>}
           <span>
             <CredibilityChip credibility={listing.credibility} />
           </span>

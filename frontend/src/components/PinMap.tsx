@@ -139,7 +139,7 @@ export function PinMap({
     <div
       ref={el}
       role="region"
-      aria-label="Map. Click the map to put the pin on the lot."
+      aria-label="Map. Tap the map to put the pin on the lot."
       className={`isolate w-full overflow-hidden bg-surface-raised ${className}`}
     />
   )

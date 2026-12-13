@@ -13,13 +13,14 @@ import {
   Fingerprint,
   Landmark,
   LoaderCircle,
+  RotateCw,
   ShieldCheck,
   ShieldX,
   UserRound,
   type LucideIcon,
 } from 'lucide-react'
 import {
-  errorCopy,
+  requestErrorCopy,
   listingsApi,
   type Credibility,
   type DocumentType,
@@ -33,6 +34,7 @@ import { formatDate, formatPeso, type Tone } from '../lib/format'
 import { categoryByKey, fingerprint, openDocument, shortHash } from '../lib/listings'
 import { Button } from './Button'
 import { Ring } from './Grade'
+import { Skeleton } from './States'
 
 const LEVEL_STYLE: Record<Credibility['level'], string> = {
   Strong: 'bg-positive-soft text-positive',
@@ -63,7 +65,7 @@ function Badge({ icon: Icon, tone, children }: { icon: LucideIcon; tone: keyof t
 
 const TITLE_BADGE: Record<TitleState, { text: string; icon: LucideIcon; tone: keyof typeof BADGE_TONE }> = {
   checked: { text: 'Title checked by SmartLand', icon: ShieldCheck, tone: 'positive' },
-  shown: { text: 'Title shown, not checked yet', icon: Clock, tone: 'neutral' },
+  shown: { text: 'Title uploaded, waiting for review', icon: Clock, tone: 'neutral' },
   rejected: { text: 'Title didn’t pass review', icon: ShieldX, tone: 'critical' },
   none: { text: 'No title shown', icon: FileX2, tone: 'caution' },
 }
@@ -107,6 +109,22 @@ export function TrustBadges({ listing }: { listing: Pick<Listing, 'seller_type' 
         </Badge>
       )}
     </span>
+  )
+}
+
+/** The warning a sale listing without a title gets on its own page */
+export function NoTitleNote() {
+  return (
+    <div className="flex items-start gap-sm rounded-lg bg-caution-soft p-md">
+      <FileX2 size={22} strokeWidth={2} className="mt-px shrink-0 text-caution" aria-hidden />
+      <div className="flex flex-col gap-xxs">
+        <p className="font-semibold">No title shown</p>
+        <p>
+          The seller hasn’t added a land title or proof of rights. If the seller won’t show the title, you’re probably paying five people who never
+          owned the land. Ask to see it before you pay anything.
+        </p>
+      </div>
+    </div>
   )
 }
 
@@ -200,7 +218,7 @@ export function DocumentList({
       const doc = await listingsApi.uploadDocument(listing.id, addType, file)
       onChange([...docs, doc])
     } catch (err) {
-      const copy = errorCopy(err)
+      const copy = requestErrorCopy(err)
       setError((err as { detail?: string }).detail ?? copy.body)
     } finally {
       setBusy(false)
@@ -390,32 +408,77 @@ function mediaCopy(what: string, e: ListingEvent): string {
 
 /** Price history and the full fingerprinted record of every change */
 export function ListingRecord({ listingId, schema, version }: { listingId: string; schema: ListingSchema; version: string }) {
-  const [record, setRecord] = useState<{ key: string; intact: boolean; events: ListingEvent[] } | null>(null)
+  const [loaded, setLoaded] = useState<{ key: string; intact: boolean; events: ListingEvent[] } | null>(null)
+  const [failedKey, setFailedKey] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const key = `${listingId}:${version}`
 
   useEffect(() => {
     const controller = new AbortController()
     listingsApi
       .record(listingId, controller.signal)
-      .then((r) => setRecord({ key, ...r }))
-      .catch(() => {})
+      .then((r) => setLoaded({ key, ...r }))
+      .catch((err) => {
+        if ((err as Error).name !== 'AbortError') setFailedKey(key)
+      })
     return () => controller.abort()
     // version changes whenever the listing does, so the record refreshes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, attempt])
 
-  if (!record) return null
+  // An older record stays on screen while a newer one loads
+  const record = loaded
+  const failed = failedKey === key && loaded?.key !== key
   const label = (t: string) => schema.documents[t as DocumentType]?.label ?? t
-  const prices = record.events.filter((e) => e.kind === 'listed' || e.kind === 'price')
+  const prices = record?.events.filter((e) => e.kind === 'listed' || e.kind === 'price') ?? []
+
+  const heading = (
+    <div className="flex flex-col gap-xxs">
+      <h2 id="record-title" className="text-tagline font-semibold">
+        Price history
+      </h2>
+      <p className="text-caption text-ink-secondary">Every asking price this listing has had. Changes can’t be hidden or backdated.</p>
+    </div>
+  )
+  const box = 'flex flex-col gap-md rounded-lg border border-hairline bg-surface p-md sm:p-lg'
+
+  if (failed && !record) {
+    return (
+      <section aria-labelledby="record-title" className={box}>
+        {heading}
+        <div role="alert" className="flex flex-col items-start gap-sm">
+          <p className="text-ink-secondary">We couldn’t load the price history. The rest of the listing is up to date.</p>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setFailedKey(null)
+              setAttempt((n) => n + 1)
+            }}
+            icon={<RotateCw size={18} aria-hidden />}
+          >
+            Try again
+          </Button>
+        </div>
+      </section>
+    )
+  }
+  if (!record) {
+    return (
+      <section aria-labelledby="record-title" aria-busy className={box}>
+        {heading}
+        <p role="status" className="sr-only">
+          Loading the price history
+        </p>
+        <Skeleton className="h-6 w-2/3" />
+        <Skeleton className="h-6 w-1/2" />
+      </section>
+    )
+  }
 
   return (
-    <section aria-labelledby="record-title" className="flex flex-col gap-md rounded-lg border border-hairline bg-surface p-md sm:p-lg">
-      <div className="flex flex-col gap-xxs">
-        <h2 id="record-title" className="text-tagline font-semibold">
-          Price history
-        </h2>
-        <p className="text-caption text-ink-secondary">Every asking price this listing has had. Changes can’t be hidden or backdated.</p>
-      </div>
+    <section aria-labelledby="record-title" className={box}>
+      {heading}
+      {prices.length === 0 && <p className="text-ink-secondary">No asking price has been recorded for this listing yet.</p>}
       <ol className="flex flex-col">
         {prices.map((e) => (
           <li key={e.seq} className="flex flex-wrap justify-between gap-x-sm border-b border-hairline py-xs tabular-nums last:border-b-0">
