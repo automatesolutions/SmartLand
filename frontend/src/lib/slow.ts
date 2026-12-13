@@ -18,3 +18,20 @@ export function useSlow(active: boolean, ms = 8000): boolean {
 
   return active && slowSince !== null
 }
+
+/** Whole seconds since `active` turned true, ticking while it stays true. 0 when inactive. */
+export function useElapsed(active: boolean): number {
+  const [seconds, setSeconds] = useState(0)
+
+  useEffect(() => {
+    if (!active) return
+    const start = Date.now()
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 500)
+    return () => {
+      window.clearInterval(timer)
+      setSeconds(0)
+    }
+  }, [active])
+
+  return active ? seconds : 0
+}

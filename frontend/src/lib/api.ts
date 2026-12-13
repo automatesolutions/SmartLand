@@ -15,7 +15,7 @@ export interface AnalyzeInput {
   }
 }
 
-export type FactorSource = 'openstreetmap' | 'region' | 'estimate'
+export type FactorSource = 'openstreetmap' | 'places' | 'region' | 'estimate'
 
 export interface Place {
   name: string
@@ -55,6 +55,15 @@ export interface LocateResult {
   sources: Record<keyof Omit<AnalyzeInput['data'], 'news_text'>, FactorSource>
   amenities: Amenity[]
   news: { articles: Article[]; analysis: NewsAnalysis }
+  /** True when some values are estimates because a source wasn't back in time */
+  partial?: boolean
+  /** Still loading in the background ("roads"). Asking again in a few seconds fills them in. */
+  pending?: string[]
+}
+
+/** Wakes the AI service when the Check page opens, so it's ready by the time a pin drops. Never waits. */
+export function warmUp(): void {
+  void fetch('/api/warm', { method: 'POST', keepalive: true }).catch(() => {})
 }
 
 export interface FeatureAnalysis {

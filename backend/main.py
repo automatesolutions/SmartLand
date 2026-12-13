@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import os
 import re
@@ -178,7 +179,7 @@ class ReportBody(BaseModel):
 
 # How long people wait on the AI service before getting what's ready. Map data
 # keeps loading in the AI service after this, so asking again soon gets more.
-LOOKUP_TIMEOUT = 20
+LOOKUP_TIMEOUT = 25
 SLOW_DETAIL = "The map service is slow right now. Try again in a minute."
 
 
@@ -230,11 +231,25 @@ async def ai_locate(query: str | None = None, lat: float | None = None, lon: flo
     res.raise_for_status()
     located = res.json()
     # Without OpenStreetMap's survey (or with news or elevation skipped for
-    # time) the answer is partly estimates; keep it briefly, so a later lookup
-    # picks up the measured values
+    # time) the answer is partly estimates. It isn't kept, so the Check page's
+    # follow-up lookup reaches the AI service, which has the survey by then.
     complete = located.get("osm_counts") is not None and not located.get("partial")
-    _lookups.set(key, located, HOUR if complete else 120)
+    if complete:
+        _lookups.set(key, located, HOUR)
     return located
+
+
+_last_warm = 0.0
+# Held so the ping isn't dropped before it finishes
+_warming: set = set()
+
+
+async def _ping_ai() -> None:
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            await client.get(f"{AI_BASE_URL}/health")
+    except httpx.HTTPError:
+        pass
 
 
 async def postgis_elevation(lat: float, lon: float) -> float | None:
@@ -1012,6 +1027,21 @@ async def reverse_lookup(lat: float, lon: float) -> dict:
 @app.get("/health")
 async def health():
     return {"status": "OK"}
+
+
+@app.post("/api/warm", status_code=204)
+async def warm():
+    """The Check page calls this when it opens, so the AI service is awake (a cold start
+    takes about 5 s) by the time someone drops a pin. Answers at once; at most one
+    ping every 30 s, however many people open the page."""
+    global _last_warm
+    now = time.monotonic()
+    if now - _last_warm > 30:
+        _last_warm = now
+        task = asyncio.create_task(_ping_ai())
+        _warming.add(task)
+        task.add_done_callback(_warming.discard)
+    return Response(status_code=204)
 
 
 # Serve the built web app when STATIC_DIR points at frontend/dist (set in the Docker image)

@@ -39,6 +39,7 @@ export const DEFAULT_DATA: AnalyzeInput['data'] = {
 
 export const SOURCE_LABEL: Record<FactorSource, string> = {
   openstreetmap: 'Measured from OpenStreetMap',
+  places: 'Measured from our map of places',
   region: 'Regional figure',
   estimate: 'Estimated for this distance from town',
 }

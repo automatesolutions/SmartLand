@@ -8,7 +8,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 import pricing
-from data_collectors import geocoder, http, news_collector, osm_collector
+from data_collectors import geocoder, http, news_collector, osm_collector, places_db
 from reference import LOCALITIES, find_region, nearest
 
 load_dotenv()
@@ -93,10 +93,13 @@ def composite_scores(f: dict) -> dict:
     }
 
 
-# The backend gives up on /locate after 20 s. Everything after finding the place
-# shares what's left of this budget, so a slow Nominatim queue shortens the map
-# survey instead of pushing the whole answer past the backend's limit.
-LOCATE_BUDGET = 17
+# The backend gives up on /locate after 25 s, and a cold start can eat 5 of them.
+# Everything after finding the place shares what's left of this budget, so a slow
+# Nominatim queue shortens the map survey instead of pushing the answer past the limit.
+LOCATE_BUDGET = 12
+# How long to wait on OpenStreetMap's survey (roads, buildings, town center). Hospitals,
+# schools, and malls come from the local places copy at once, so this is all it's for.
+OSM_WAIT = 3.0
 
 
 @app.get("/locate")
@@ -136,7 +139,7 @@ async def locate(
     osm, elev, articles = await asyncio.gather(
         # Public Overpass mirrors often queue for 15 to 25 s. Past this budget the
         # factors use estimates, and the survey finishes in the background for the report.
-        osm_collector.collect(lat, lon, budget=min(15.0, remaining)),
+        osm_collector.collect(lat, lon, budget=min(OSM_WAIT, remaining)),
         within(geocoder.elevation(lat, lon), "elevation", None),
         within(news_collector.headlines(news_place, place.get("province")), "news", []),
     )
@@ -153,6 +156,25 @@ async def locate(
         factors[key], sources[key] = typical[key], "estimate"
 
     amenities = []
+    # Still loading in the background; asking again shortly fills them in
+    pending: list[str] = []
+    if osm is None:
+        # Only while the survey is still running: when every mirror failed, nothing more is coming
+        if osm_collector.surveying(lat, lon):
+            pending.append("roads")
+        # The local places copy answers hospitals, schools, and malls in milliseconds
+        for kind, key in AMENITY_FACTOR.items():
+            if kind == "center" or not places_db.available():
+                continue
+            radius_km = osm_collector.RADII[kind] / 1000
+            found = places_db.near(kind, lat, lon, radius_km)
+            if found:
+                hit = found[0]
+                factors[key] = round(min(pricing.LIMITS[key], hit["distance_km"]), 1)
+                amenities.append({"type": kind, "name": hit["name"], "lat": hit["lat"], "lon": hit["lon"], "distance_km": hit["distance_km"]})
+            else:
+                factors[key] = round(min(pricing.LIMITS[key], radius_km * 1.2), 1)
+            sources[key] = "places"
     if osm:
         factors["infrastructure_score"], sources["infrastructure_score"] = osm["infrastructure_score"], "openstreetmap"
         for kind, key in AMENITY_FACTOR.items():
@@ -182,6 +204,7 @@ async def locate(
         "osm_counts": osm["counts"] if osm else None,
         "news": {"articles": articles, "analysis": extract_news_insights(headline_text)},
         "partial": bool(skipped) or osm is None,
+        "pending": pending,
     }
 
 

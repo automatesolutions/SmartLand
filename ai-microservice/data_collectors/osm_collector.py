@@ -344,6 +344,11 @@ def _survey_task(lat: float, lon: float) -> asyncio.Task:
     return task
 
 
+def surveying(lat: float, lon: float) -> bool:
+    """True while a survey for this point is still waiting on the mirrors"""
+    return _key(lat, lon) in _inflight
+
+
 async def collect(lat: float, lon: float, budget: float | None = None) -> dict | None:
     """Amenity distances and an infrastructure score. Waits at most `budget`
     seconds; the survey keeps running after that, so the report's nearby list

@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowRight,
   CircleAlert,
+  CircleCheck,
   CloudLightning,
   FileText,
   Hospital,
@@ -28,6 +29,7 @@ import {
   errorCopy,
   locate,
   locatePoint,
+  warmUp,
   type AnalyzeContext,
   type AnalyzeInput,
   type AnalyzeResult,
@@ -36,13 +38,13 @@ import {
 } from '../lib/api'
 import { DEFAULT_DATA, FACTORS, PLACE_SUGGESTIONS, SOURCE_LABEL, type FactorKey } from '../lib/presets'
 import { newReportId, storeDraft } from '../lib/reports'
-import { useSlow } from '../lib/slow'
+import { useElapsed } from '../lib/slow'
 import { formatPeso, parseGrade } from '../lib/format'
 import { Button } from '../components/Button'
 import { CountUp } from '../components/CountUp'
 import { RangeField, TextArea } from '../components/Fields'
 import { GradeBadge } from '../components/Grade'
-import { Banner, Skeleton } from '../components/States'
+import { Banner } from '../components/States'
 import { PinMapView } from '../components/Map'
 import { useReveal } from '../lib/motion'
 
@@ -51,6 +53,49 @@ type Errors = Partial<Record<FactorKey | 'location', string>>
 interface Lookup {
   query: string
   result: LocateResult
+  /** How many follow-up lookups filled in what was still loading */
+  round?: number
+}
+
+// What the lookup is doing, by seconds since it started. The steps match what the AI service
+// does: find the place, then local distances, then OpenStreetMap's roads and buildings.
+const FINDING_STEPS = [
+  { from: 0, text: 'Finding the barangay and town' },
+  { from: 2, text: 'Checking hospitals, schools, and malls' },
+  { from: 5, text: 'Counting roads and buildings' },
+]
+// Follow-up lookups for what was still loading, this many seconds apart
+const FOLLOW_UPS = [8, 15]
+
+function findingText(seconds: number, pinned: boolean): string {
+  if (seconds >= 14) return 'Still working. The map service is slow, so this can take up to 25 seconds.'
+  if (seconds < 2) return pinned ? 'Finding this spot' : 'Finding this place'
+  return [...FINDING_STEPS].reverse().find((s) => seconds >= s.from)!.text
+}
+
+/** The lookup's steps, ticked off as they go, while the panel waits for the first answer */
+function FindingSteps({ seconds }: { seconds: number }) {
+  return (
+    <ol aria-label="Looking up this place" className="flex flex-col gap-sm rounded-lg border border-hairline bg-surface p-lg">
+      {FINDING_STEPS.map((step, i) => {
+        const next = FINDING_STEPS[i + 1]
+        const done = next !== undefined && seconds >= next.from
+        const now = seconds >= step.from && !done
+        return (
+          <li key={step.text} className={`flex items-center gap-sm ${now ? 'font-semibold' : done ? 'text-ink-secondary' : 'text-ink-disabled'}`}>
+            {done ? (
+              <CircleCheck size={18} className="shrink-0 text-positive" aria-label="Done" />
+            ) : now ? (
+              <LoaderCircle size={18} className="shrink-0 animate-spin text-accent" aria-label="Working on it" />
+            ) : (
+              <span aria-hidden className="size-[18px] shrink-0 rounded-pill border border-hairline" />
+            )}
+            {step.text}
+          </li>
+        )
+      })}
+    </ol>
+  )
 }
 
 interface Point {
@@ -164,7 +209,7 @@ function Chip({ children }: { children: ReactNode }) {
   return <span className="inline-flex items-center gap-xxs rounded-pill bg-surface-raised px-sm py-xxs text-caption text-ink-secondary">{children}</span>
 }
 
-function PlaceFound({ lookup, updating }: { lookup: LocateResult; updating: boolean }) {
+function PlaceFound({ lookup, updating, pending }: { lookup: LocateResult; updating: boolean; pending: 'loading' | 'gave-up' | null }) {
   const { place, news } = lookup
   return (
     <section
@@ -191,6 +236,17 @@ function PlaceFound({ lookup, updating }: { lookup: LocateResult; updating: bool
         {place.elevation_m != null && <Chip>{Math.round(place.elevation_m)} m above sea level</Chip>}
         {place.region && <Chip>{place.region}</Chip>}
       </div>
+      {pending === 'loading' && (
+        <p role="status" className="inline-flex items-center gap-xs text-caption text-ink-secondary">
+          <LoaderCircle size={16} className="shrink-0 animate-spin" aria-hidden />
+          Still counting roads and buildings. The values update by themselves in a few seconds.
+        </p>
+      )}
+      {pending === 'gave-up' && (
+        <p className="text-caption text-ink-secondary">
+          Roads and buildings didn’t load in time, so the infrastructure value is an estimate. Change it if you know the area.
+        </p>
+      )}
       {news.articles.length > 0 && (
         <div className="flex flex-col gap-xs border-t border-hairline pt-md">
           <p className="flex items-center gap-xs font-semibold">
@@ -270,7 +326,12 @@ export function CheckPage() {
   const [lookup, setLookup] = useState<Lookup | null>(null)
   const [pin, setPin] = useState<Point | null>(null)
   const [finding, setFinding] = useState(false)
-  const slowFinding = useSlow(finding)
+  const findingFor = useElapsed(finding)
+  // Kept current for follow-up lookups, which finish after the values may have changed
+  const touchedRef = useRef(touched)
+  useEffect(() => {
+    touchedRef.current = touched
+  }, [touched])
   const [preview, setPreview] = useState<Preview | null>(null)
   const [failedKey, setFailedKey] = useState<string | null>(null)
   const [errors, setErrors] = useState<Errors>({})
@@ -281,6 +342,33 @@ export function CheckPage() {
   useReveal(pageRef)
 
   useEffect(() => () => abortRef.current?.abort(), [])
+  // Wake the AI service now, so it's ready by the time a pin drops
+  useEffect(() => warmUp(), [])
+
+  // Fills in what was still loading (roads and buildings) with a follow-up lookup or two.
+  // Values the person changed in the meantime stay as they are.
+  useEffect(() => {
+    const round = lookup?.round ?? 0
+    if (!lookup?.result.pending?.length || round >= FOLLOW_UPS.length) return
+    const { query, result } = lookup
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      const again = result.place.pinned ? locatePoint(result.place.lat, result.place.lon, controller.signal) : locate(query, controller.signal)
+      again
+        .then((next) => {
+          setLookup({ query, result: next, round: round + 1 })
+          setData((d) => mergeFactors(d, next, touchedRef.current))
+        })
+        .catch(() => {
+          // Stop asking; the estimates stay
+          setLookup((l) => (l && l.query === query ? { ...l, round: FOLLOW_UPS.length } : l))
+        })
+    }, FOLLOW_UPS[round] * 1000)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [lookup])
 
   // /check?lat=&lon= opens with that spot pinned, such as from a listing's "Check this spot".
   // /check?q= finds the place by name instead.
@@ -602,11 +690,7 @@ export function CheckPage() {
           {finding && (
             <p role="status" className="frosted inline-flex items-center gap-xs self-start rounded-pill px-md py-xs text-caption text-ink">
               <LoaderCircle size={16} className="animate-spin" aria-hidden />
-              {slowFinding
-                ? 'Still working. The map service is slow, so this can take up to 20 seconds.'
-                : pin
-                  ? 'Updating the values for this spot'
-                  : 'Finding this place'}
+              {lookup && findingFor < 14 ? 'Updating the values for this spot' : findingText(findingFor, !!pin)}
             </p>
           )}
         </div>
@@ -636,12 +720,22 @@ export function CheckPage() {
           {estimate('lg:hidden')}
 
           {lookup ? (
-            <PlaceFound lookup={lookup.result} updating={finding} />
+            <PlaceFound
+              lookup={lookup.result}
+              updating={finding}
+              pending={
+                lookup.result.pending?.length
+                  ? (lookup.round ?? 0) < FOLLOW_UPS.length
+                    ? 'loading'
+                    : 'gave-up'
+                  : // OpenStreetMap didn't answer and won't: the infrastructure value is an estimate
+                    lookup.result.partial && lookup.result.sources.infrastructure_score === 'estimate'
+                    ? 'gave-up'
+                    : null
+              }
+            />
           ) : finding ? (
-            <div aria-hidden className="flex flex-col gap-sm rounded-lg border border-hairline bg-surface p-lg">
-              <Skeleton className="h-6 w-2/3" />
-              <Skeleton className="h-4 w-1/2" />
-            </div>
+            <FindingSteps seconds={findingFor} />
           ) : (
             !prefill && <Steps />
           )}
