@@ -706,10 +706,10 @@ export function CheckPage() {
       </div>
 
       {/* Panel */}
-      <div className="flex flex-col bg-canvas-alt">
+      <div className="flex flex-col">
         <div className="flex flex-1 flex-col gap-lg p-md sm:p-lg lg:p-xl">
           <header data-reveal className="flex flex-col gap-xs">
-            <h1 className="text-display-md">Check a location</h1>
+            <h1 className="text-display-md">Check a price</h1>
             <p className="text-ink-secondary">
               Pin the lot on the map, or search for the place. We fill in the details from map, regional, and news data. You can
               change any value you know better.
@@ -795,7 +795,7 @@ export function CheckPage() {
             icon={loading ? <LoaderCircle size={20} className="animate-spin" aria-hidden /> : undefined}
             iconAfter={loading ? undefined : <ArrowRight size={20} aria-hidden />}
           >
-            {loading ? 'Checking location' : 'Check this location'}
+            {loading ? 'Checking the price' : 'Check the price'}
           </Button>
         </div>
       </div>

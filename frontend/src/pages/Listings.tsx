@@ -160,7 +160,7 @@ export function ListingsPage() {
 
   return (
     <div>
-      <div className="border-b border-hairline bg-canvas-alt">
+      <div className="border-b border-hairline">
         <div className="gutter mx-auto flex max-w-grid flex-col gap-md pb-lg pt-md">
           <button
             type="button"

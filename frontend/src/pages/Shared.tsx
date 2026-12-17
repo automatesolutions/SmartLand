@@ -38,7 +38,7 @@ export function SharedPage() {
         icon={LinkIcon}
         title={gone ? 'This link no longer works' : copy.title}
         body={gone ? 'The person who shared it turned it off, or deleted the report.' : copy.body}
-        action={<ButtonLink to="/check">Check a location yourself</ButtonLink>}
+        action={<ButtonLink to="/check">Check a price yourself</ButtonLink>}
       />
     )
   }
@@ -59,7 +59,7 @@ export function SharedPage() {
   return (
     <div ref={pageRef}>
       <ReportHero report={report} eyebrow={`Shared report · ${formatDate(report.createdAt)}`} />
-      <div className="border-b border-hairline bg-canvas-alt print:hidden">
+      <div className="border-b border-hairline print:hidden">
         <div className="gutter mx-auto flex max-w-reading flex-col gap-lg py-lg">
           <div className="flex flex-col gap-sm xs:flex-row xs:flex-wrap">
             <ButtonLink to="/check" state={{ input: report.input }}>

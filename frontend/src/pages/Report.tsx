@@ -112,7 +112,7 @@ export function ReportPage() {
             ? 'It may have been deleted, or it was never saved.'
             : 'It may have been deleted, or it was saved in a different browser. Sign in to see reports saved to your account.'
         }
-        action={<ButtonLink to={user ? '/check' : '/account'}>{user ? 'Check a location' : 'Sign in'}</ButtonLink>}
+        action={<ButtonLink to={user ? '/check' : '/account'}>{user ? 'Check a price' : 'Sign in'}</ButtonLink>}
       />
     )
   }
@@ -150,7 +150,7 @@ export function ReportPage() {
       />
 
       {/* Actions */}
-      <div className="border-b border-hairline bg-canvas-alt print:hidden">
+      <div className="border-b border-hairline print:hidden">
         <div className="gutter mx-auto flex max-w-reading flex-col gap-md py-lg">
           {notice === 'saved-account' && (
             <Banner

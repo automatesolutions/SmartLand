@@ -46,7 +46,7 @@ export function NewOrgPage() {
   }
 
   return (
-    <div className="bg-canvas-alt">
+    <div>
       <div className="gutter mx-auto flex max-w-form flex-col gap-xl py-xxl sm:py-section">
         <header className="flex flex-col gap-sm">
           <h1 className="text-display-md sm:text-display-lg">Create a business account</h1>

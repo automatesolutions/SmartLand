@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, MonitorDown, Share, Smartphone, SquarePlus, X } from 'lucide-react'
 import { dismissInstall, promptInstall, useInstall } from '../lib/install'
-import { Button } from './Button'
+import { Button, MENU_ITEM } from './Button'
 
 // iPadOS reports itself as a Mac; touch gives it away
 const onPhone = () =>
@@ -9,20 +9,43 @@ const onPhone = () =>
 
 /**
  * Adds SmartLand to the home screen where the browser allows it: Chrome's or Edge's own
- * dialog, or the Share menu steps on iPhone and iPad. Hidden once installed. The home
- * banner can be dismissed for 14 days; the Account row stays so people can still find it.
+ * dialog, or the Share menu steps on iPhone and iPad. Hidden once installed. The bottom
+ * bar shows after a first report and can be dismissed for 14 days; the Account menu item
+ * and the Account row stay so people can still find it.
  */
-export function InstallAppButton({ variant }: { variant: 'banner' | 'row' }) {
+export function InstallAppButton({ variant, onPrompted }: { variant: 'bar' | 'row' | 'menu'; onPrompted?: () => void }) {
   const { how, dismissed } = useInstall()
   const [stepsOpen, setStepsOpen] = useState(false)
-  if (!how || (variant === 'banner' && dismissed)) return null
+  if (!how || (variant === 'bar' && dismissed)) return null
 
   const phone = onPhone()
   const title = phone ? 'Add SmartLand to your phone' : 'Install SmartLand on this computer'
   const subtitle = phone ? 'Open it from your home screen, like an app.' : 'Open it in its own window.'
   const Icon = phone ? Smartphone : MonitorDown
-  const install = () => (how === 'prompt' ? void promptInstall() : setStepsOpen(true))
+  const install = () => {
+    if (how === 'ios') return setStepsOpen(true)
+    void promptInstall()
+    onPrompted?.()
+  }
   const steps = <IosSteps open={stepsOpen} onClose={() => setStepsOpen(false)} />
+
+  if (variant === 'menu') {
+    return (
+      <>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={install}
+          aria-haspopup={how === 'ios' ? 'dialog' : undefined}
+          className={MENU_ITEM}
+        >
+          <Icon size={18} strokeWidth={1.75} className="shrink-0 text-ink-secondary" aria-hidden />
+          Install app
+        </button>
+        {steps}
+      </>
+    )
+  }
 
   if (variant === 'row') {
     return (
@@ -45,20 +68,20 @@ export function InstallAppButton({ variant }: { variant: 'banner' | 'row' }) {
     )
   }
 
+  // Bar: a small offer pinned to the bottom of the screen, never over the first screen of Home
   return (
-    <div className="flex w-full max-w-reading items-center gap-xs rounded-lg border border-hairline bg-surface py-xs pl-md pr-xs">
-      <button
-        type="button"
-        onClick={install}
-        aria-haspopup={how === 'ios' ? 'dialog' : undefined}
-        className="press flex min-h-tap min-w-0 flex-1 items-center gap-sm py-xs text-left"
-      >
-        <Icon size={22} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden />
-        <span className="min-w-0 flex-1">
-          <span className="block font-semibold">{title}</span>
-          <span className="block text-caption text-ink-secondary">{subtitle}</span>
-        </span>
-      </button>
+    <aside
+      aria-label="Install SmartLand"
+      className="frosted fixed inset-x-xs bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-form items-center gap-xs rounded-lg border border-hairline py-xxs pl-md pr-xxs print:hidden"
+    >
+      <Icon size={20} strokeWidth={1.75} className="shrink-0 text-ink-secondary" aria-hidden />
+      <p className="min-w-0 flex-1 text-caption">
+        <span className="block font-semibold">{title}</span>
+        <span className="hidden text-ink-secondary xs:block">{subtitle}</span>
+      </p>
+      <Button onClick={install} aria-haspopup={how === 'ios' ? 'dialog' : undefined}>
+        Install app
+      </Button>
       <button
         type="button"
         onClick={dismissInstall}
@@ -68,7 +91,7 @@ export function InstallAppButton({ variant }: { variant: 'banner' | 'row' }) {
         <X size={18} strokeWidth={1.75} aria-hidden />
       </button>
       {steps}
-    </div>
+    </aside>
   )
 }
 

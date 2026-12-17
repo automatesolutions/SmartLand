@@ -27,10 +27,12 @@ import { TasksPage } from './pages/business/Tasks'
 import { PerformancePage } from './pages/business/Performance'
 import { MessagesPage, ThreadPage } from './pages/Messages'
 import { PrivacyPage } from './pages/Privacy'
+import { ExamplePage } from './pages/Example'
 
 const TITLES: [RegExp, string][] = [
   [/^\/$/, 'SmartLand: know what land is worth'],
-  [/^\/check/, 'Check a location · SmartLand'],
+  [/^\/check/, 'Check a price · SmartLand'],
+  [/^\/example/, 'Example report · SmartLand'],
   [/^\/reports\/.+/, 'Report · SmartLand'],
   [/^\/reports/, 'Saved reports · SmartLand'],
   [/^\/shared/, 'Shared report · SmartLand'],
@@ -80,6 +82,7 @@ export default function App() {
         <Route element={<Layout />}>
           <Route index element={<HomePage />} />
           <Route path="check" element={<CheckPage />} />
+          <Route path="example" element={<ExamplePage />} />
           <Route path="reports" element={<ReportsPage />} />
           <Route path="reports/:id" element={<ReportPage />} />
           <Route path="shared/:token" element={<SharedPage />} />

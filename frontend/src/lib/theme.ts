@@ -18,6 +18,8 @@ export function useTheme() {
     const root = document.documentElement
     if (choice === 'dark') root.dataset.theme = 'dark'
     else delete root.dataset.theme
+    // Browser bar colour follows the header (index.html sets it before first paint)
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', choice === 'dark' ? '#000000' : '#f5f5f7')
     try {
       if (choice === 'dark') localStorage.setItem(KEY, 'dark')
       else localStorage.removeItem(KEY)

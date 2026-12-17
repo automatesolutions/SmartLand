@@ -176,13 +176,28 @@
   }
   body {
     min-height: 100dvh;
-    background: var(--sl-canvas);
+    background: transparent;
     color: var(--sl-ink);
     font-size: var(--text-body);
     line-height: var(--text-body--line-height);
     letter-spacing: var(--text-body--letter-spacing);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+  /* The pearl sheen stays put while the page scrolls, like light on glass. A fixed
+     layer, not background-attachment: fixed, which phones ignore or redraw slowly. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    background: var(--sl-sheen), var(--sl-canvas);
+    pointer-events: none;
+  }
+  @media print {
+    body::before {
+      display: none;
+    }
   }
   h1, h2, h3 {
     text-wrap: balance;
@@ -210,6 +225,21 @@
   }
   .press:active:not(:disabled) {
     transform: scale(0.95);
+  }
+  /* Google's button frame is light-scheme; matching it stops the browser painting a white box in dark mode */
+  iframe[src*="accounts.google.com"] {
+    color-scheme: light;
+  }
+  /* [ext] Glossy white cards: every card (rounded-lg on bg-surface) gets the gloss and a soft lift */
+  .rounded-lg.bg-surface {
+    background-image: var(--sl-card-gloss);
+    box-shadow: var(--sl-card-lift);
+  }
+  @media print {
+    .rounded-lg.bg-surface {
+      background-image: none;
+      box-shadow: none;
+    }
   }
   .frosted {
     background: var(--sl-nav);

@@ -193,7 +193,7 @@ function Scores({ report }: { report: Report }) {
   const grade = parseGrade(result.category)
   const f = result.feature_analysis
   return (
-    <section ref={ref} aria-labelledby="scores-title" className="bg-canvas py-xxl sm:py-section print:break-inside-avoid">
+    <section ref={ref} aria-labelledby="scores-title" className="py-xxl sm:py-section print:break-inside-avoid">
       <div className="gutter mx-auto flex max-w-reading flex-col items-center gap-xxl">
         <div data-reveal className="flex max-w-prose flex-col items-center gap-sm text-center">
           <h2 id="scores-title" className="text-display-md">
@@ -224,7 +224,7 @@ function LotCost({ report }: { report: Report }) {
   const valid = Number.isFinite(lotSize) && lotSize > 0
   const hasRange = typeof result.price_low === 'number' && typeof result.price_high === 'number'
   return (
-    <section aria-labelledby="lot-title" className="bg-canvas-alt py-xxl sm:py-section print:break-inside-avoid">
+    <section aria-labelledby="lot-title" className="border-t border-hairline py-xxl sm:py-section print:break-inside-avoid">
       <div className="gutter mx-auto flex max-w-reading flex-col items-center gap-xl text-center">
         <div data-reveal className="flex flex-col items-center gap-sm">
           <h2 id="lot-title" className="text-display-md">

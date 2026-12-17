@@ -26,13 +26,22 @@
   --apple-surface-chip-translucent: rgba(210, 210, 215, 0.64);
 
   /* [ext] SmartLand additions, see DESIGN.md "SmartLand adaptation" */
-  --sl-secondary-light: #6e6e73;
+  /* A hair darker than Apple's #6e6e73, so it keeps 4.5:1 on the glossy shading (4.83:1 at the darkest edge) */
+  --sl-secondary-light: #666669;
   --sl-positive-light: #1d7a33;
   --sl-caution-light: #a65200;
   --sl-critical-light: #d70015;
   --sl-positive-dark: #30d158;
   --sl-caution-dark: #ffb340;
   --sl-critical-dark: #ff6961;
+  /*
+   * [ext] Glossy white: white glass in the light. The shade is the darkest point of the
+   * page; ink-secondary, links, and status colours all keep 4.5:1 or more on it.
+   */
+  --sl-gloss-mid: #f6f7f9;
+  --sl-gloss-shade: #e9ecf1;
+  --sl-gloss-card-end: #f4f5f8;
+  --sl-graphite: #111113;
 
   /* Motion */
   --sl-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
@@ -65,7 +74,19 @@
   --sl-accent-fill: var(--apple-primary);
   --sl-on-accent: var(--apple-body-on-dark);
   --sl-focus: var(--apple-primary-focus);
-  --sl-nav: rgba(245, 245, 247, 0.8);
+  --sl-nav: rgba(255, 255, 255, 0.6);
+  /*
+   * [ext] Glossy white, like a white phone in the light: two bright diagonal reflections
+   * over white that shades softly to cool grey at the edges. Fixed behind the page
+   * (index.css body::before), so the light stays put while you scroll.
+   */
+  --sl-sheen:
+    linear-gradient(115deg, transparent 36%, var(--apple-canvas) 43%, var(--apple-canvas) 47%, transparent 54%),
+    linear-gradient(115deg, transparent 57%, rgba(255, 255, 255, 0.85) 59.5%, transparent 62%),
+    radial-gradient(130% 100% at 28% 0%, var(--apple-canvas) 0%, var(--sl-gloss-mid) 50%, var(--sl-gloss-shade) 100%);
+  /* Raised glossy cards: white to a cool tint, a bright top edge, and a soft lift */
+  --sl-card-gloss: linear-gradient(180deg, var(--apple-canvas) 0%, var(--sl-gloss-card-end) 100%);
+  --sl-card-lift: inset 0 1px 0 var(--apple-canvas), 0 1px 2px rgba(0, 0, 0, 0.06), 0 10px 30px rgba(30, 40, 60, 0.08);
   --sl-positive: var(--sl-positive-light);
   --sl-caution: var(--sl-caution-light);
   --sl-critical: var(--sl-critical-light);
@@ -87,6 +108,13 @@
   --sl-accent: var(--apple-primary-on-dark);
   --sl-focus: var(--apple-primary-on-dark);
   --sl-nav: rgba(37, 37, 39, 0.8);
+  /* Glossy black: the same reflections, faint on graphite */
+  --sl-sheen:
+    linear-gradient(115deg, transparent 36%, rgba(255, 255, 255, 0.05) 43%, rgba(255, 255, 255, 0.05) 47%, transparent 54%),
+    linear-gradient(115deg, transparent 57%, rgba(255, 255, 255, 0.035) 59.5%, transparent 62%),
+    radial-gradient(130% 100% at 28% 0%, var(--apple-surface-tile-3) 0%, var(--sl-graphite) 50%, var(--apple-surface-black) 100%);
+  --sl-card-gloss: linear-gradient(180deg, var(--apple-surface-tile-2) 0%, var(--apple-surface-tile-1) 100%);
+  --sl-card-lift: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 30px rgba(0, 0, 0, 0.5);
   --sl-positive: var(--sl-positive-dark);
   --sl-caution: var(--sl-caution-dark);
   --sl-critical: var(--sl-critical-dark);

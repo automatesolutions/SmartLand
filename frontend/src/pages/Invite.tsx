@@ -82,7 +82,7 @@ export function InvitePage() {
   const wrongAccount = user && user.email.toLowerCase() !== inv.email
 
   return (
-    <div className="bg-canvas-alt">
+    <div>
       <div className="gutter mx-auto flex max-w-form flex-col gap-xl py-xxl sm:py-section">
         <header className="flex flex-col gap-sm">
           <h1 className="text-display-md">Join {inv.org_name}</h1>

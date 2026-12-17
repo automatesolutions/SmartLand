@@ -329,7 +329,7 @@ export function ListingPage() {
         body={gone ? 'The seller removed it, or the link is mistyped.' : 'Check your connection, then try again.'}
         action={
           gone ? (
-            <ButtonLink to="/check">Check a location</ButtonLink>
+            <ButtonLink to="/check">Check a price</ButtonLink>
           ) : (
             <Button onClick={() => setAttempt((n) => n + 1)} icon={<RotateCw size={18} aria-hidden />}>
               Try again
@@ -363,7 +363,7 @@ export function ListingPage() {
 
   return (
     <div>
-      <div className="border-b border-hairline bg-canvas-alt">
+      <div className="border-b border-hairline">
         <div className="gutter mx-auto flex max-w-reading flex-col gap-md pb-xl pt-md">
           {posted ? (
             <Link to="/listings/mine" className="press -ml-xs inline-flex min-h-tap items-center gap-xxs self-start px-xs text-accent">
@@ -378,7 +378,7 @@ export function ListingPage() {
           )}
           {posted && (
             <Banner tone="positive" title="Your listing is live">
-              People who check a location nearby will see it under {c.label.toLowerCase()}.
+              People who check prices nearby will see it under {c.label.toLowerCase()}.
               {l.documents.length > 0 && ' A SmartLand reviewer will check your documents, usually within two working days.'}
             </Banner>
           )}

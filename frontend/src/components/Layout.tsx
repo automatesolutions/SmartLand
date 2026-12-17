@@ -1,33 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
-import { LandPlot, Menu, Moon, Sun, X } from 'lucide-react'
-import { useTheme, type ThemeChoice } from '../lib/theme'
+import { Bookmark, Briefcase, ChevronDown, LandPlot, MessageCircle, Moon, Sun, UserRound } from 'lucide-react'
+import { useTheme } from '../lib/theme'
 import { useUser } from '../lib/auth'
 import { MESSAGES_READ, messagesApi, workspaceApi } from '../lib/api'
 import { WORKSPACE_READ, useVisibleInterval } from '../lib/workspace'
-import { useSavedReports } from '../lib/reports'
-import { ButtonLink } from './Button'
-
-const THEME_LABEL: Record<ThemeChoice, string> = {
-  light: 'Switch to dark mode',
-  dark: 'Switch to light mode',
-}
-
-function ThemeButton() {
-  const { choice, cycle } = useTheme()
-  const Icon = choice === 'light' ? Moon : Sun
-  return (
-    <button
-      type="button"
-      onClick={cycle}
-      aria-label={THEME_LABEL[choice]}
-      title={THEME_LABEL[choice]}
-      className="press inline-flex size-tap items-center justify-center rounded-pill text-on-tile"
-    >
-      <Icon size={16} strokeWidth={1.75} aria-hidden />
-    </button>
-  )
-}
+import { useMadeReport } from '../lib/reports'
+import { ButtonLink, MENU_ITEM } from './Button'
+import { InstallAppButton } from './InstallAppButton'
+import { GoogleAutoSignIn } from './GoogleSignIn'
 
 // Which nav item a path belongs to. Posting a listing is its own item, so
 // /listings/new doesn't also light up Listings.
@@ -35,20 +16,13 @@ const NAV_MATCH: Record<string, (path: string) => boolean> = {
   '/listings': (p) => (p === '/listings' || p.startsWith('/listings/') || p.startsWith('/listing/')) && !p.startsWith('/listings/new'),
   '/listings/new': (p) => p.startsWith('/listings/new'),
   '/check': (p) => p.startsWith('/check'),
-  '/reports': (p) => p.startsWith('/reports'),
-  '/messages': (p) => p.startsWith('/messages'),
-  '/business': (p) => p.startsWith('/business'),
-  '/account': (p) => p.startsWith('/account'),
+  '/account': (p) => ['/account', '/reports', '/messages', '/business'].some((s) => p.startsWith(s)),
 }
 
-const navLink = ({ isActive }: { isActive: boolean }) =>
-  `press inline-flex min-h-tap items-center px-sm text-fine-print tracking-[-0.0075rem] ${
-    isActive ? 'text-on-tile' : 'text-on-tile-secondary hover:text-on-tile'
-  }`
-
-const trayLink = ({ isActive }: { isActive: boolean }) =>
-  `flex min-h-tap items-center border-b border-tile-hairline text-tagline font-semibold ${
-    isActive ? 'text-on-tile' : 'text-on-tile-secondary hover:text-on-tile'
+// Three links fit on one line from 360px: 12px text, tighter padding on phones
+const navLink = (isActive: boolean) =>
+  `press inline-flex min-h-tap items-center whitespace-nowrap px-xxs text-fine-print xs:px-xs sm:px-sm ${
+    isActive ? 'font-semibold text-ink' : 'text-ink-secondary hover:text-ink'
   }`
 
 /** Seller replies you haven't read, checked again on each page change */
@@ -101,86 +75,158 @@ function useTeamUnread(pathname: string): number {
   return state && user && state.userId === user.id ? state.count : 0
 }
 
-function GlobalNav() {
+/** Moves focus between the menu's items with the arrow keys, Home, and End */
+function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
+  const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+  const at = items.indexOf(document.activeElement as HTMLElement)
+  const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key]
+  if (next === undefined || items.length === 0) return
+  e.preventDefault()
+  items[(next + items.length) % items.length].focus()
+}
+
+/** Account, saved reports, messages, business, install, and dark mode, in one menu */
+function AccountMenu({ pathname }: { pathname: string }) {
   const user = useUser()
-  const { pathname } = useLocation()
   const unread = useUnreadMessages(pathname)
   const teamUnread = useTeamUnread(pathname)
-  // Saved reports earn a nav spot once there's something saved; the footer always links them
-  const hasSaved = useSavedReports().length > 0
-  // The tray belongs to the page it was opened on, so navigating closes it
+  const { choice, cycle } = useTheme()
+  // The menu belongs to the page it was opened on, so navigating closes it
   const [openOn, setOpenOn] = useState<string | null>(null)
   const open = openOn === pathname
-  const setOpen = (next: boolean) => setOpenOn(next ? pathname : null)
-  const links = [
-    { to: '/listings', label: 'Listings' },
-    { to: '/listings/new', label: 'Post a listing' },
-    { to: '/check', label: 'Check a price' },
-    ...(hasSaved ? [{ to: '/reports', label: 'Saved' }] : []),
-    ...(user
-      ? [
-          { to: '/messages', label: unread ? `Messages (${unread} new)` : 'Messages' },
-          { to: '/business', label: teamUnread ? `Business (${teamUnread} new)` : 'Business' },
-        ]
-      : []),
-    { to: '/account', label: user ? 'Account' : 'Sign in' },
-  ]
-  const isActive = (to: string) => NAV_MATCH[to]?.(pathname) ?? false
+  const wrap = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const close = (refocus: boolean) => {
+    setOpenOn(null)
+    if (refocus) button.current?.focus()
+  }
 
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpenOn(null)
+    wrap.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close(true)
+    const onDown = (e: PointerEvent) => !wrap.current?.contains(e.target as Node) && close(false)
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('pointerdown', onDown)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('pointerdown', onDown)
+    }
   }, [open])
 
+  const news = unread + teamUnread
+  const label = user ? 'Account' : 'Sign in'
+  const active = NAV_MATCH['/account'](pathname)
+  const ThemeIcon = choice === 'light' ? Moon : Sun
+
   return (
-    <header className="sticky top-0 z-50 bg-black pt-[env(safe-area-inset-top)] print:hidden">
-      <nav aria-label="Main" className="gutter mx-auto flex h-nav max-w-grid items-center justify-between">
-        <Link
-          to="/"
-          className="press -ml-xs inline-flex min-h-tap items-center gap-xs px-xs text-fine-print text-on-tile"
+    <div ref={wrap} className="relative">
+      <button
+        ref={button}
+        type="button"
+        onClick={() => setOpenOn(open ? null : pathname)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls="account-menu"
+        aria-label={news ? `${label}, new messages` : label}
+        className={`relative ${navLink(active)} min-w-tap justify-center gap-xxs`}
+      >
+        <UserRound size={18} strokeWidth={1.75} aria-hidden className="sm:hidden" />
+        <span className="hidden sm:inline">{label}</span>
+        <ChevronDown size={14} strokeWidth={1.75} aria-hidden className="hidden sm:inline" />
+        {news > 0 && <span aria-hidden className="absolute right-xxs top-xs size-2 rounded-pill bg-critical" />}
+      </button>
+      {open && (
+        <div
+          id="account-menu"
+          role="menu"
+          aria-label={label}
+          onKeyDown={onMenuKey}
+          className="absolute right-0 top-full mt-xxs flex w-64 flex-col rounded-lg border border-hairline bg-surface p-xxs text-ink"
         >
-          <LandPlot size={16} strokeWidth={1.75} aria-hidden />
-          SmartLand
-        </Link>
-        <div className="flex items-center">
-          {/* Full link row from 834px, per DESIGN.md */}
-          <div className="hidden items-center md:flex">
-            {links.map((l) => (
-              <Link key={l.to} to={l.to} aria-current={isActive(l.to) ? 'page' : undefined} className={navLink({ isActive: isActive(l.to) })}>
-                {l.label}
+          <Link role="menuitem" to="/account" className={MENU_ITEM}>
+            <UserRound size={18} strokeWidth={1.75} className="shrink-0 text-ink-secondary" aria-hidden />
+            {label}
+          </Link>
+          <Link role="menuitem" to="/reports" className={MENU_ITEM}>
+            <Bookmark size={18} strokeWidth={1.75} className="shrink-0 text-ink-secondary" aria-hidden />
+            Saved reports
+          </Link>
+          {user && (
+            <>
+              <Link role="menuitem" to="/messages" className={MENU_ITEM}>
+                <MessageCircle size={18} strokeWidth={1.75} className="shrink-0 text-ink-secondary" aria-hidden />
+                <span className="flex-1">Messages</span>
+                {unread > 0 && <span className="text-caption font-semibold tabular-nums text-critical">{unread} new</span>}
               </Link>
-            ))}
-          </div>
-          <ThemeButton />
-          <button
-            type="button"
-            onClick={() => setOpen(!open)}
-            aria-expanded={open}
-            aria-controls="nav-tray"
-            aria-label={open ? 'Close menu' : 'Open menu'}
-            className="press inline-flex size-tap items-center justify-center rounded-pill text-on-tile md:hidden"
-          >
-            {open ? <X size={18} strokeWidth={1.75} aria-hidden /> : <Menu size={18} strokeWidth={1.75} aria-hidden />}
+              <Link role="menuitem" to="/business" className={MENU_ITEM}>
+                <Briefcase size={18} strokeWidth={1.75} className="shrink-0 text-ink-secondary" aria-hidden />
+                <span className="flex-1">Business</span>
+                {teamUnread > 0 && <span className="text-caption font-semibold tabular-nums text-critical">{teamUnread} new</span>}
+              </Link>
+            </>
+          )}
+          <InstallAppButton variant="menu" onPrompted={() => close(false)} />
+          <div role="separator" className="my-xxs border-t border-hairline" />
+          <button type="button" role="menuitem" onClick={cycle} className={MENU_ITEM}>
+            <ThemeIcon size={18} strokeWidth={1.75} className="shrink-0 text-ink-secondary" aria-hidden />
+            {choice === 'light' ? 'Dark mode' : 'Light mode'}
           </button>
         </div>
-      </nav>
-      {open && (
-        <div id="nav-tray" className="gutter border-t border-tile-hairline bg-black pb-lg md:hidden">
-          <ul className="mx-auto max-w-grid">
-            {links.map((l) => (
-              <li key={l.to}>
-                <Link to={l.to} aria-current={isActive(l.to) ? 'page' : undefined} className={trayLink({ isActive: isActive(l.to) })}>
-                  {l.label}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
       )}
+    </div>
+  )
+}
+
+const NAV_LINKS = [
+  { to: '/listings', label: 'Listings' },
+  { to: '/check', label: 'Check a price' },
+  { to: '/listings/new', label: 'Post a listing' },
+]
+
+function GlobalNav() {
+  const { pathname } = useLocation()
+  return (
+    <header className="frosted sticky top-0 z-50 border-b border-hairline pt-[env(safe-area-inset-top)] print:hidden">
+      <nav aria-label="Main" className="gutter mx-auto flex h-nav max-w-grid items-center justify-between gap-xxs">
+        <Link
+          to="/"
+          aria-label="SmartLand home"
+          className="press -ml-xs inline-flex min-h-tap min-w-tap shrink-0 items-center justify-center gap-xs px-xs text-fine-print font-semibold text-ink"
+        >
+          <LandPlot size={18} strokeWidth={1.75} aria-hidden />
+          <span className="hidden sm:inline">SmartLand</span>
+        </Link>
+        <div className="flex min-w-0 items-center">
+          {NAV_LINKS.map((l) => {
+            const active = NAV_MATCH[l.to](pathname)
+            return (
+              <Link key={l.to} to={l.to} aria-current={active ? 'page' : undefined} className={navLink(active)}>
+                {l.label}
+              </Link>
+            )
+          })}
+          <AccountMenu pathname={pathname} />
+        </div>
+      </nav>
     </header>
   )
+}
+
+/** Google signs returning people in on any page; Account and Post a listing run their own */
+function AutoSignIn() {
+  const user = useUser()
+  const { pathname } = useLocation()
+  const own = pathname.startsWith('/account') || pathname.startsWith('/listings/new')
+  return <GoogleAutoSignIn enabled={!user && !own} />
+}
+
+/** The install offer waits until someone has finished a report, and never sits on the Check map */
+function InstallBar() {
+  const { pathname } = useLocation()
+  const made = useMadeReport()
+  if (!made || pathname.startsWith('/check')) return null
+  return <InstallAppButton variant="bar" />
 }
 
 const SUBNAV_TITLES: [RegExp, string][] = [
@@ -188,7 +234,8 @@ const SUBNAV_TITLES: [RegExp, string][] = [
   [/^\/reports/, 'Saved reports'],
   [/^\/shared/, 'Shared report'],
   [/^\/account/, 'Account'],
-  [/^\/check/, 'Check a location'],
+  [/^\/check/, 'Check a price'],
+  [/^\/example/, 'Example report'],
   [/^\/listings\/new/, 'Post a listing'],
   [/^\/listings\/mine/, 'Your listings'],
   [/^\/listings(\/|$)/, 'Listings'],
@@ -210,13 +257,14 @@ const SUBNAV_TITLES: [RegExp, string][] = [
  * Null where the page already has that button, so it isn't shown twice.
  */
 function subNavAction(pathname: string, search: string): { to: string; label: string } | null {
-  if (pathname.startsWith('/check') || pathname.startsWith('/listings/new') || pathname.startsWith('/listings/mine')) return null
+  // The example page has its own Check a price button
+  if (['/check', '/example', '/listings/new', '/listings/mine'].some((p) => pathname.startsWith(p))) return null
   if (pathname === '/listings' || pathname.startsWith('/listings/')) {
     // Results pages (with a town) have their own Post button; the town search links to it
     return new URLSearchParams(search).has('lat') ? null : { to: '/listings/new', label: 'Post a listing' }
   }
   if (pathname.startsWith('/listing/')) return { to: '/listings', label: 'Find listings by town' }
-  return { to: '/check', label: 'Check a location' }
+  return { to: '/check', label: 'Check a price' }
 }
 
 function SubNav() {
@@ -252,26 +300,24 @@ const FOOTER = [
   {
     heading: 'Check land',
     links: [
-      { to: '/check', label: 'Check a location' },
+      { to: '/check', label: 'Check a price' },
+      { to: '/example', label: 'Example report' },
       { to: '/reports', label: 'Saved reports' },
-      { to: '/account', label: 'Account' },
       { to: '/#how', label: 'How it works' },
-      { to: '/privacy', label: 'Privacy notice' },
     ],
   },
   {
-    heading: 'The report',
+    heading: 'SmartLand',
     links: [
-      { to: '/#outputs', label: 'Price per sqm' },
-      { to: '/#outputs', label: 'Growth score' },
-      { to: '/#grades', label: 'Investment grade' },
+      { to: '/account', label: 'Account' },
+      { to: '/privacy', label: 'Privacy notice' },
     ],
   },
 ]
 
 function Footer() {
   return (
-    <footer className="print:hidden bg-canvas-alt pb-[max(4rem,env(safe-area-inset-bottom))] pt-footer text-ink-secondary">
+    <footer className="print:hidden border-t border-hairline pb-[max(4rem,env(safe-area-inset-bottom))] pt-footer text-ink-secondary">
       <div className="gutter mx-auto flex max-w-reading flex-col gap-xl">
         <p className="text-fine-print">
           SmartLand estimates come from reference prices for nearby areas, OpenStreetMap, regional figures, and news.
@@ -331,6 +377,8 @@ export function Layout() {
         <Outlet />
       </main>
       <Footer />
+      <InstallBar />
+      <AutoSignIn />
     </div>
   )
 }

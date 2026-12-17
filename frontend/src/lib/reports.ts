@@ -20,6 +20,7 @@ export type SyncState = 'local' | 'syncing' | 'synced' | 'error'
 
 const SAVED_KEY = 'smartland:saved-reports'
 const DRAFT_KEY = 'smartland:draft-reports'
+const MADE_KEY = 'smartland:made-report'
 
 function read(storage: () => Storage, key: string): Report[] {
   try {
@@ -45,6 +46,13 @@ const session = () => window.sessionStorage
 
 const listeners = new Set<() => void>()
 let savedSnapshot = read(local, SAVED_KEY)
+let madeSnapshot = (() => {
+  try {
+    return local().getItem(MADE_KEY) === '1'
+  } catch {
+    return false
+  }
+})()
 let syncState: SyncState = currentUser() ? 'syncing' : 'local'
 
 function emit() {
@@ -132,6 +140,20 @@ export function newReportId(): string {
 export function storeDraft(report: Report) {
   const drafts = read(session, DRAFT_KEY).filter((r) => r.id !== report.id)
   write(session, DRAFT_KEY, [report, ...drafts].slice(0, 20))
+  if (!madeSnapshot) {
+    try {
+      local().setItem(MADE_KEY, '1')
+    } catch {
+      // Storage blocked: the install offer waits until a report is saved
+    }
+    madeSnapshot = true
+    listeners.forEach((l) => l())
+  }
+}
+
+/** True once someone has finished a report on this device, so the install offer can show */
+export function useMadeReport(): boolean {
+  return useSyncExternalStore(subscribe, () => madeSnapshot || savedSnapshot.length > 0, () => false)
 }
 
 export function findReport(id: string): { report: Report; saved: boolean } | null {

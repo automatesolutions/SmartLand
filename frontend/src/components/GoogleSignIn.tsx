@@ -48,7 +48,8 @@ export function GoogleSignIn({ oneTap = false, onSignedIn }: { oneTap?: boolean;
       }
       google.renderButton(slot.current, {
         type: 'standard',
-        theme: 'outline',
+        // Google's dark button in dark mode, so no white box sits on a dark card
+        theme: document.documentElement.dataset.theme === 'dark' ? 'filled_black' : 'outline',
         size: 'large',
         shape: 'pill',
         text: 'continue_with',
@@ -86,4 +87,34 @@ export function GoogleSignIn({ oneTap = false, onSignedIn }: { oneTap?: boolean;
       )}
     </div>
   )
+}
+
+/**
+ * Google One Tap on every page for people who are signed out, so returning
+ * people are signed in without a click. Account and Post a listing show the
+ * full button with its own One Tap, so it stays off there. Waits until the page
+ * is idle, so Google's script never slows the first screen.
+ */
+export function GoogleAutoSignIn({ enabled }: { enabled: boolean }) {
+  useEffect(() => {
+    if (!enabled) return
+    let live = true
+    onGoogleCredential((credential) => {
+      // Optional: if it fails, the Sign in page still works as before
+      signInWithGoogle(credential).catch(() => {})
+    })
+    const start = () =>
+      loadGoogle().then((google) => {
+        if (live && google) google.prompt()
+      })
+    const idle = window.requestIdleCallback ? window.requestIdleCallback(start, { timeout: 3000 }) : window.setTimeout(start, 1500)
+    return () => {
+      live = false
+      if (window.cancelIdleCallback) window.cancelIdleCallback(idle)
+      else window.clearTimeout(idle)
+      onGoogleCredential(null)
+      window.google?.accounts.id.cancel()
+    }
+  }, [enabled])
+  return null
 }

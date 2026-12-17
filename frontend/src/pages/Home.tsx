@@ -1,35 +1,28 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BadgeCheck, FileText, Search, UserRound } from 'lucide-react'
-import { InstallAppButton } from '../components/InstallAppButton'
+import { ArrowRight, Search } from 'lucide-react'
 import { Button, ButtonLink } from '../components/Button'
 import { TextField } from '../components/Fields'
-import { useSavedReports } from '../lib/reports'
-import { GRADE_ORDER, gradeInfo } from '../lib/format'
+import { EXAMPLE_REPORT } from '../lib/exampleReport'
+import { formatPeso, parseGrade } from '../lib/format'
 import { useReveal } from '../lib/motion'
 
-const OUTPUTS = [
-  { sample: '₱11,090', title: 'Price per sqm', body: 'An estimate in pesos, plus the total for your lot size.' },
-  { sample: '78', title: 'Growth score', body: 'From 0 to 100. How strongly local conditions point to rising prices.' },
-  { sample: 'A to B+', title: 'Investment grade', body: 'A+ to C-, with the reasons behind it and the risks to check.' },
-]
-
-// Why SmartLand: deal with the owner or a licensed broker, and see the papers
-const DIRECT = [
+// The same report /example shows in full, so the numbers here always match it
+const EXAMPLE = [
   {
-    icon: UserRound,
-    title: 'Owners post their own land',
-    body: 'Call the person whose name is on the title, not an agent of an agent.',
+    value: formatPeso(EXAMPLE_REPORT.result.predicted_price_sqm),
+    title: 'Price per sqm',
+    body: 'An estimate in pesos, plus the total for your lot size.',
   },
   {
-    icon: BadgeCheck,
-    title: 'Brokers show their PRC license',
-    body: 'Brokers must give their PRC license number. It’s on every listing they post, so you can look it up.',
+    value: String(EXAMPLE_REPORT.result.growth_score),
+    title: 'Growth score',
+    body: 'From 0 to 100. How strongly local conditions point to rising prices.',
   },
   {
-    icon: FileText,
-    title: 'Papers up front',
-    body: 'Sellers attach the title or proof of rights, and our reviewers check it with the office that issued it.',
+    value: parseGrade(EXAMPLE_REPORT.result.category).grade,
+    title: 'Investment grade',
+    body: 'A+ to C-, with the reasons behind it and the risks to check.',
   },
 ]
 
@@ -61,14 +54,12 @@ function HeroSearch() {
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
-      <div className="flex flex-col items-stretch gap-sm xs:flex-row xs:items-center">
-        <Button type="submit" icon={<Search size={18} aria-hidden />}>
-          Check a location
-        </Button>
-        <ButtonLink to="/listings" variant="secondary">
-          Find listings by town
-        </ButtonLink>
-      </div>
+      <Button type="submit" className="xs:self-start" icon={<Search size={18} aria-hidden />}>
+        Check a price
+      </Button>
+      <ButtonLink to="/listings" variant="plain" className="-ml-xs self-start">
+        Or browse listings by town
+      </ButtonLink>
     </form>
   )
 }
@@ -76,127 +67,63 @@ function HeroSearch() {
 export function HomePage() {
   const pageRef = useRef<HTMLDivElement>(null)
   useReveal(pageRef)
-  // Only people with something saved get a way back to it
-  const hasSaved = useSavedReports().length > 0
 
   return (
     <div ref={pageRef}>
-      <section className="flex min-h-[calc(100dvh-var(--spacing-nav))] flex-col bg-canvas">
-        <div className="gutter mx-auto flex w-full max-w-reading flex-col items-center gap-md pt-xxl text-center sm:pt-section">
-          <InstallAppButton variant="banner" />
-          <h1 data-reveal className="text-display-md xs:text-display-lg">
-            If the seller won’t show the title, you’re probably paying five people who never owned the land.
+      {/* First screen shows at once: no fade, so the headline and field paint first */}
+      <section aria-labelledby="home-title" className="pb-xxl pt-xxl sm:pt-section">
+        <div className="gutter mx-auto flex max-w-reading flex-col items-center gap-md text-center">
+          <h1 id="home-title" className="text-display-md xs:text-display-lg lg:text-hero">
+            Know what land is worth before you buy.
           </h1>
-          <p data-reveal className="max-w-prose text-lead font-regular">
-            Know what land is worth before you buy, and deal with owners and licensed brokers who show their papers.
+          <p className="max-w-prose text-lead-airy text-ink-secondary">
+            Check the price, then deal with owners and licensed brokers who show the title.
           </p>
-          <p data-reveal className="text-tagline font-semibold">
-            Licensed brokers welcome. Unlicensed middlemen aren’t.
-          </p>
-          <div data-reveal className="flex w-full justify-center">
-            <HeroSearch />
-          </div>
+          <HeroSearch />
         </div>
-        <div className="mt-xl flex min-h-[42vh] flex-1 sm:mt-xxl sm:min-h-[52vh]">
+        <div className="gutter mx-auto mt-xxl max-w-reading">
           <img
             src="/img/hero-land.jpg"
             alt="Aerial view of farm lots, houses, and coconut palms on both sides of a provincial road"
             width={1344}
             height={576}
             fetchPriority="high"
-            className="block w-full object-cover"
+            className="block h-auto w-full rounded-lg"
           />
         </div>
       </section>
 
-      <section id="direct" aria-labelledby="direct-title" className="bg-canvas-alt py-xxl sm:py-section">
-        <div className="gutter mx-auto flex max-w-grid flex-col gap-xxl">
-          <div data-reveal className="mx-auto flex max-w-reading flex-col items-center gap-sm text-center">
-            <h2 id="direct-title" className="text-display-md sm:text-display-lg">
-              Hidden title. Five middlemen. None of them own the land. Ask why.
+      <section id="example" aria-labelledby="example-title" className="py-xxl sm:py-section">
+        <div className="gutter mx-auto flex max-w-grid flex-col items-center gap-xxl text-center">
+          <div data-reveal className="flex max-w-reading flex-col gap-sm">
+            <h2 id="example-title" className="text-display-md">
+              Example report: Sabang, Lipa, Batangas
             </h2>
-            <p className="text-lead font-regular text-ink-secondary">
-              Every middleman adds to the price. On SmartLand you deal with the owner or a licensed broker.
-            </p>
+            <p className="text-ink-secondary">Every report shows these three numbers for your lot.</p>
           </div>
-          <ul className="grid gap-xxl md:grid-cols-3">
-            {DIRECT.map((item, i) => (
-              <li key={item.title} data-reveal data-reveal-delay={i * 0.08} className="flex flex-col items-center gap-sm text-center">
-                <item.icon size={28} strokeWidth={1.75} className="text-ink-secondary" aria-hidden />
+          <ul className="grid w-full gap-xxl md:grid-cols-3">
+            {EXAMPLE.map((item, i) => (
+              <li key={item.title} data-reveal data-reveal-delay={i * 0.08} className="flex flex-col gap-xs">
+                <p className="text-display-lg tabular-nums">{item.value}</p>
                 <h3 className="text-tagline font-semibold">{item.title}</h3>
-                <p className="max-w-prose text-ink-secondary">{item.body}</p>
+                <p className="mx-auto max-w-prose text-ink-secondary">{item.body}</p>
               </li>
             ))}
           </ul>
-          <div data-reveal className="flex flex-col items-center gap-sm xs:flex-row xs:justify-center">
-            <ButtonLink to="/listings">Find listings by town</ButtonLink>
-            <ButtonLink to="/listings/new" variant="secondary">
-              Post a listing
-            </ButtonLink>
-          </div>
+          <ButtonLink to="/example" variant="plain" iconAfter={<ArrowRight size={18} aria-hidden />}>
+            See a full example report
+          </ButtonLink>
         </div>
       </section>
 
-      <section id="outputs" aria-labelledby="outputs-title" className="bg-tile py-xxl text-on-tile sm:py-section">
-        <div className="gutter mx-auto flex max-w-reading flex-col items-center gap-sm text-center">
-          <h2 id="outputs-title" data-reveal className="text-display-md sm:text-display-lg">
-            Three numbers for every lot.
-          </h2>
-          <p data-reveal className="text-lead font-regular text-on-tile-secondary">
-            The same three figures on every report, so lots sit side by side.
-          </p>
-          <div data-reveal className="flex flex-col items-stretch gap-sm pt-md xs:flex-row">
-            <ButtonLink to="/check">Check a location</ButtonLink>
-            {hasSaved && (
-              <ButtonLink to="/reports" variant="on-tile">
-                See saved reports
-              </ButtonLink>
-            )}
-          </div>
-        </div>
-        <ul className="gutter mx-auto mt-xxl grid max-w-grid gap-xxl text-center md:grid-cols-3">
-          {OUTPUTS.map((item, i) => (
-            <li key={item.title} data-reveal data-reveal-delay={i * 0.08} className="flex flex-col gap-sm">
-              <p className="text-display-lg tabular-nums lg:text-hero">{item.sample}</p>
-              <h3 className="text-tagline font-semibold">{item.title}</h3>
-              <p className="text-on-tile-secondary">{item.body}</p>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="grid md:grid-cols-2">
-        <div className="bg-canvas-alt py-xxl text-center sm:py-section">
-          <div data-reveal className="gutter mx-auto flex max-w-prose flex-col items-center gap-md">
-            <p className="text-tagline font-semibold">Growth score</p>
-            <p className="text-display-lg lg:text-hero">0 to 100</p>
-            <p className="text-lead font-regular text-ink-secondary">How strongly the area points to rising prices.</p>
-            <ButtonLink to="/check">Check a location</ButtonLink>
-          </div>
-        </div>
-        <div className="bg-tile-2 py-xxl text-center text-on-tile sm:py-section">
-          <div data-reveal className="gutter mx-auto flex max-w-prose flex-col items-center gap-md">
-            <p className="text-tagline font-semibold">Investment grade</p>
-            <p className="text-display-lg lg:text-hero">A+ to C-</p>
-            <p className="text-lead font-regular text-on-tile-secondary">Clear reasons. The risks sit next to the score.</p>
-            <ButtonLink to="/#grades" variant="on-tile">
-              See the grades
-            </ButtonLink>
-          </div>
-        </div>
-      </section>
-
-      <section id="how" aria-labelledby="how-title" className="bg-canvas py-xxl sm:py-section">
+      <section id="how" aria-labelledby="how-title" className="py-xxl sm:py-section">
         <div className="gutter mx-auto flex max-w-grid flex-col gap-xxl">
-          <div data-reveal className="mx-auto flex max-w-reading flex-col items-center gap-sm text-center">
-            <h2 id="how-title" className="text-display-md sm:text-display-lg">
-              How it works
-            </h2>
-            <p className="text-lead font-regular text-ink-secondary">Three steps. Then a report you can save.</p>
-          </div>
+          <h2 id="how-title" data-reveal className="text-center text-display-md">
+            How it works
+          </h2>
           <ol className="grid gap-xxl md:grid-cols-3">
             {STEPS.map((step, i) => (
-              <li key={step.n} data-reveal data-reveal-delay={i * 0.08} className="flex flex-col items-center gap-md text-center">
+              <li key={step.n} data-reveal data-reveal-delay={i * 0.08} className="flex flex-col items-center gap-sm text-center">
                 <p className="text-caption font-semibold text-ink-secondary">{step.n}</p>
                 <h3 className="text-tagline font-semibold">{step.title}</h3>
                 <p className="max-w-prose text-ink-secondary">{step.body}</p>
@@ -206,41 +133,18 @@ export function HomePage() {
         </div>
       </section>
 
-      <section id="grades" aria-labelledby="grades-title" className="bg-canvas-alt py-xxl sm:py-section">
-        <div className="gutter mx-auto flex max-w-reading flex-col items-center gap-xxl text-center">
-          <div data-reveal className="flex flex-col gap-sm">
-            <h2 id="grades-title" className="text-display-md sm:text-display-lg">
-              Four grades. Clear reasons.
-            </h2>
-            <p className="text-lead font-regular text-ink-secondary">Every report explains what pushed the grade up or down.</p>
-          </div>
-          <ul className="grid w-full gap-xxl sm:grid-cols-2">
-            {GRADE_ORDER.map((g, i) => {
-              const info = gradeInfo(g)
-              return (
-                <li key={g} data-reveal data-reveal-delay={i * 0.06} className="flex flex-col gap-sm">
-                  <p className="text-display-lg lg:text-hero">{info.grade}</p>
-                  <p className="text-tagline font-semibold">{info.label}</p>
-                  <p className="text-ink-secondary">{info.summary}</p>
-                </li>
-              )
-            })}
-          </ul>
-        </div>
-      </section>
-
-      <section className="bg-tile py-xxl text-center text-on-tile sm:py-section">
-        <div data-reveal className="gutter mx-auto flex max-w-reading flex-col items-center gap-md">
-          <h2 className="text-display-md sm:text-display-lg">Have a lot in mind?</h2>
-          <p className="text-lead font-regular text-on-tile-secondary">
-            Check its price before you talk money, then see who else is selling nearby.
+      <section id="title-check" aria-labelledby="title-check-title" className="py-xxl sm:py-section">
+        <div data-reveal className="gutter mx-auto flex max-w-reading flex-col items-center gap-md text-center">
+          <h2 id="title-check-title" className="text-display-md">
+            If the seller won’t show the title, you’re probably paying five people who never owned the land.
+          </h2>
+          <p className="max-w-prose text-ink-secondary">
+            On SmartLand, owners post their own land, brokers show their PRC license number, and sellers attach the title so our
+            reviewers can check it with the office that issued it.
           </p>
-          <div className="flex flex-col items-stretch gap-sm pt-xs xs:flex-row">
-            <ButtonLink to="/check">Check a location</ButtonLink>
-            <ButtonLink to="/listings" variant="on-tile">
-              Find listings by town
-            </ButtonLink>
-          </div>
+          <ButtonLink to="/listings" variant="plain" iconAfter={<ArrowRight size={18} aria-hidden />}>
+            Browse listings by town
+          </ButtonLink>
         </div>
       </section>
     </div>

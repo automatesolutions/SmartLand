@@ -23,6 +23,10 @@ const sizes: Record<Size, string> = {
   large: 'px-btn-x-lg text-button-large font-light',
 }
 
+/** One row in a dropdown menu, such as the Account menu: full width, 44px tall */
+export const MENU_ITEM =
+  'press flex min-h-tap w-full items-center gap-sm rounded-sm px-sm text-left text-body text-ink hover:bg-surface-raised'
+
 function classes(variant: Variant, size: Size, extra?: string) {
   const pad = variant === 'plain' ? 'px-xs text-body' : sizes[size]
   return [base, variants[variant], pad, extra].filter(Boolean).join(' ')

@@ -35,7 +35,7 @@ export function ReportsPage() {
   })
 
   return (
-    <div ref={pageRef} className="bg-canvas-alt">
+    <div ref={pageRef}>
       <div className="gutter mx-auto flex max-w-reading flex-col gap-lg py-xxl sm:py-section">
         <header data-reveal className="flex flex-col gap-md sm:flex-row sm:items-end sm:justify-between">
           <div className="flex flex-col gap-xs">
@@ -50,7 +50,7 @@ export function ReportsPage() {
           </div>
           {reports.length > 0 && (
             <ButtonLink to="/check" icon={<Plus size={20} aria-hidden />} className="self-start sm:self-auto">
-              Check a location
+              Check a price
             </ButtonLink>
           )}
         </header>
@@ -80,8 +80,8 @@ export function ReportsPage() {
             <EmptyState
               icon={Bookmark}
               title="No saved reports yet"
-              body="Check a location, then tap Save report to keep it here and compare it with others."
-              action={<ButtonLink to="/check">Check a location</ButtonLink>}
+              body="Check a price, then tap Save report to keep it here and compare it with others."
+              action={<ButtonLink to="/check">Check a price</ButtonLink>}
             />
           </div>
         ) : (

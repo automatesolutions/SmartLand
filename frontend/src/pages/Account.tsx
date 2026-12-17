@@ -207,7 +207,7 @@ export function AccountPage() {
   }
 
   return (
-    <div ref={pageRef} className="bg-canvas-alt">
+    <div ref={pageRef}>
       <div className="gutter mx-auto flex max-w-form flex-col gap-xl py-xxl sm:py-section">
         <header data-reveal className="flex flex-col gap-sm">
           <h1 className="text-display-md sm:text-display-lg">{user ? 'Your account' : mode === 'login' ? 'Sign in' : 'Create an account'}</h1>

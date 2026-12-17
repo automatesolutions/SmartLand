@@ -85,7 +85,7 @@ export function MyListingsPage() {
         <EmptyState
           icon={ClipboardList}
           title="No listings yet"
-          body="Post a property and people who check a location nearby will see it."
+          body="Post a property and people who check prices nearby will see it."
           action={<ButtonLink to="/listings/new">Post a listing</ButtonLink>}
         />
       ) : (
