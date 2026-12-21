@@ -362,6 +362,13 @@ def get_listing(listing_id: str, viewer_id: str | None = None) -> dict | None:
     return _listing(row, viewer_id) if row else None
 
 
+def public_listing_dates() -> list[tuple[str, str]]:
+    """(id, updated_at) of every active listing, newest change first, for the sitemap"""
+    with _lock:
+        rows = _db().execute("SELECT id, updated_at FROM listings WHERE status = 'active' ORDER BY updated_at DESC").fetchall()
+    return [(r["id"], r["updated_at"]) for r in rows]
+
+
 def listing_owner(listing_id: str) -> str | None:
     with _lock:
         row = _db().execute("SELECT user_id FROM listings WHERE id = ? AND status != 'removed'", (listing_id,)).fetchone()

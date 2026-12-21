@@ -15,8 +15,9 @@ import { PhotoGallery, PhotoManager } from '../components/Photos'
 import { FairPrice } from '../components/FairPrice'
 import { useBack } from '../lib/back'
 import { ShareLinks } from '../components/ShareLinks'
+import { ShareRow } from '../components/ShareRow'
 import { VideoList, VideoManager } from '../components/Videos'
-import { currentRef, firstVisit } from '../lib/utm'
+import { currentRef, firstVisit, shareLink } from '../lib/utm'
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -319,6 +320,11 @@ export function ListingPage() {
     })
   }, [counted])
 
+  // The tab, bookmarks, and history show which listing this is
+  useEffect(() => {
+    if (l) document.title = `${l.title} · ${l.town ?? l.place.split(',')[0]} · ${listingPrice(l)} | SmartLand`
+  }, [l])
+
   if (!l && err) {
     const gone = err instanceof ApiError && err.kind === 'not-found'
     return (
@@ -524,6 +530,10 @@ export function ListingPage() {
             </section>
           )}
           <CredibilityCard credibility={l.credibility} />
+          <ShareRow
+            title={l.title}
+            link={(source) => (source === 'copy' ? `${location.origin}/listing/${encodeURIComponent(l.id)}` : shareLink(l.id, source, 'chat'))}
+          />
           <ButtonLink to={`/listings/${c.slug}?${nearParams(near, 25)}`} variant="plain" className="-ml-xs self-start">
             More {c.label.toLowerCase()} near {town}
           </ButtonLink>

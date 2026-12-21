@@ -9,6 +9,7 @@ import { useReveal } from '../lib/motion'
 import { Button, ButtonLink } from '../components/Button'
 import { EmptyState, Skeleton } from '../components/States'
 import { ReportBody, ReportHero } from '../components/ReportBody'
+import { ShareRow } from '../components/ShareRow'
 
 /** Read-only view of a report someone shared with a link */
 export function SharedPage() {
@@ -28,6 +29,10 @@ export function SharedPage() {
       live = false
     }
   }, [token])
+
+  useEffect(() => {
+    if (report) document.title = `${report.input.location} report | SmartLand`
+  }, [report])
 
   if (failure) {
     const gone = failure instanceof ApiError && failure.kind === 'not-found'
@@ -72,6 +77,7 @@ export function SharedPage() {
               Download CSV
             </Button>
           </div>
+          <ShareRow title={`SmartLand report for ${report.input.location}`} link={() => `${location.origin}/shared/${encodeURIComponent(token)}`} />
         </div>
       </div>
       <ReportBody report={report} />

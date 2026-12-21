@@ -31,33 +31,33 @@ import { ExamplePage } from './pages/Example'
 
 const TITLES: [RegExp, string][] = [
   [/^\/$/, 'SmartLand: know what land is worth'],
-  [/^\/check/, 'Check a price · SmartLand'],
-  [/^\/example/, 'Example report · SmartLand'],
-  [/^\/reports\/.+/, 'Report · SmartLand'],
-  [/^\/reports/, 'Saved reports · SmartLand'],
-  [/^\/shared/, 'Shared report · SmartLand'],
-  [/^\/account/, 'Account · SmartLand'],
-  [/^\/listings\/new/, 'Post a listing · SmartLand'],
-  [/^\/listings\/mine/, 'Your listings · SmartLand'],
-  [/^\/listings(\/|$)/, 'Listings · SmartLand'],
-  [/^\/listing\//, 'Listing · SmartLand'],
-  [/^\/reviews/, 'Document reviews · SmartLand'],
-  [/^\/business\/new/, 'Create a business account · SmartLand'],
-  [/^\/business\/team/, 'Team · SmartLand'],
-  [/^\/business\/leads/, 'Leads · SmartLand'],
-  [/^\/business\/workspace/, 'Team chat · SmartLand'],
-  [/^\/business\/tasks/, 'Tasks · SmartLand'],
-  [/^\/business\/performance/, 'Performance · SmartLand'],
-  [/^\/business/, 'Business account · SmartLand'],
-  [/^\/invite\//, 'Join a business account · SmartLand'],
-  [/^\/messages/, 'Messages · SmartLand'],
-  [/^\/privacy/, 'Privacy notice · SmartLand'],
+  [/^\/check/, 'Check a price | SmartLand'],
+  [/^\/example/, 'Example report | SmartLand'],
+  [/^\/reports\/.+/, 'Report | SmartLand'],
+  [/^\/reports/, 'Saved reports | SmartLand'],
+  [/^\/shared/, 'Shared report | SmartLand'],
+  [/^\/account/, 'Account | SmartLand'],
+  [/^\/listings\/new/, 'Post a listing | SmartLand'],
+  [/^\/listings\/mine/, 'Your listings | SmartLand'],
+  [/^\/listings(\/|$)/, 'Listings | SmartLand'],
+  [/^\/listing\//, 'Listing | SmartLand'],
+  [/^\/reviews/, 'Document reviews | SmartLand'],
+  [/^\/business\/new/, 'Create a business account | SmartLand'],
+  [/^\/business\/team/, 'Team | SmartLand'],
+  [/^\/business\/leads/, 'Leads | SmartLand'],
+  [/^\/business\/workspace/, 'Team chat | SmartLand'],
+  [/^\/business\/tasks/, 'Tasks | SmartLand'],
+  [/^\/business\/performance/, 'Performance | SmartLand'],
+  [/^\/business/, 'Business account | SmartLand'],
+  [/^\/invite\//, 'Join a business account | SmartLand'],
+  [/^\/messages/, 'Messages | SmartLand'],
+  [/^\/privacy/, 'Privacy notice | SmartLand'],
 ]
 
 function DocumentTitle() {
   const { pathname } = useLocation()
   useEffect(() => {
-    document.title = TITLES.find(([re]) => re.test(pathname))?.[1] ?? 'Page not found · SmartLand'
+    document.title = TITLES.find(([re]) => re.test(pathname))?.[1] ?? 'Page not found | SmartLand'
   }, [pathname])
   return null
 }

@@ -19,7 +19,8 @@ export const SHARE_SOURCES = [
   { source: 'flyer', medium: 'print', label: 'Flyer' },
 ] as const
 
-const LABELS: Record<string, string> = { direct: 'Direct', google: 'Google', ...Object.fromEntries(SHARE_SOURCES.map((s) => [s.source, s.label])) }
+// Viber and WhatsApp come from the Share row anyone can use, not the seller's list
+const LABELS: Record<string, string> = { direct: 'Direct', google: 'Google', viber: 'Viber', whatsapp: 'WhatsApp', ...Object.fromEntries(SHARE_SOURCES.map((s) => [s.source, s.label])) }
 
 /** "facebook" → "Facebook"; anything else as tagged */
 export function sourceLabel(source: string): string {

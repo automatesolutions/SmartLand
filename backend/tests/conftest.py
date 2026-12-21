@@ -1,6 +1,7 @@
 """A fresh database for every test, and helpers to make users and orgs"""
 
 import os
+import shutil
 import sys
 import tempfile
 
@@ -18,6 +19,11 @@ os.environ["VIDEO_STORAGE"] = "local"
 # Calls stay off unless a test turns them on with fake keys; nothing calls LiveKit
 for _k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"):
     os.environ.pop(_k, None)
+# The web app's index.html, served like the Docker image does, so page routes are tested too
+_static = os.path.join(_scratch, "static")
+os.makedirs(os.path.join(_static, "assets"))
+shutil.copy(os.path.join(os.path.dirname(BACKEND), "frontend", "index.html"), _static)
+os.environ["STATIC_DIR"] = _static
 
 from fastapi.testclient import TestClient  # noqa: E402
 

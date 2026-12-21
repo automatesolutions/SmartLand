@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import html
 import os
 import re
 import time
@@ -9,7 +10,7 @@ from urllib.parse import quote
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 from loguru import logger
@@ -1044,6 +1045,115 @@ async def warm():
     return Response(status_code=204)
 
 
+# Search engines and link previews ------------------------------------------
+
+SITE_URL = os.getenv("SITE_URL", "https://smartland.app").rstrip("/")
+DEFAULT_IMAGE = f"{SITE_URL}/img/hero-land.jpg"
+# Pages that belong to one person. Kept out of search, and robots.txt asks crawlers to stay out.
+PRIVATE_PATHS = (
+    "account", "messages", "reports", "listings/new", "listings/mine", "reviews",
+    "business", "invite", "tour", "saved", "post", "admin",
+)
+# Every route in frontend/src/App.tsx. Anything else is the Not Found page, served with a 404.
+SPA_ROUTES = [
+    re.compile(p)
+    for p in (
+        r"", r"check", r"example", r"privacy", r"reviews", r"account",
+        r"reports", r"reports/[^/]+", r"shared/[^/]+", r"tour/[^/]+", r"invite/[^/]+",
+        r"listings", r"listings/mine", r"listings/new", r"listings/new/[^/]+", r"listings/[^/]+", r"listing/[^/]+",
+        r"business", r"business/(new|team|leads|workspace|tasks|performance)", r"business/leads/[^/]+",
+        r"messages", r"messages/[^/]+",
+    )
+]
+SITEMAP_PAGES = ("", "check", "example", "listings", "privacy")
+ROBOTS_TXT = "\n".join(
+    [
+        "User-agent: *",
+        "Allow: /",
+        *(f"Allow: /{p}" for p in ("check", "example", "listings", "listing/")),
+        # Listing photos sit under /api/, and previews need them
+        "Allow: /api/listings/*/photos/",
+        "Disallow: /api/",
+        *(f"Disallow: /{p}" for p in PRIVATE_PATHS),
+        "",
+        f"Sitemap: {SITE_URL}/sitemap.xml",
+        "",
+    ]
+)
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def robots_txt():
+    return PlainTextResponse(ROBOTS_TXT)
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+async def sitemap_xml():
+    urls = [f"<url><loc>{SITE_URL}/{p}</loc></url>" for p in SITEMAP_PAGES]
+    urls += [
+        f"<url><loc>{SITE_URL}/listing/{quote(lid)}</loc><lastmod>{updated[:10]}</lastmod></url>"
+        for lid, updated in store.public_listing_dates()
+    ]
+    body = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+    return Response(body + "\n".join(urls) + "\n</urlset>\n", media_type="application/xml")
+
+
+def _is_private(path: str) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in PRIVATE_PATHS)
+
+
+def _listing_preview(listing_id: str) -> dict | None:
+    """Title, description, and photo of a listing, for chat apps that don't run JavaScript"""
+    listing = store.get_listing(listing_id)
+    if listing is None:
+        return None
+    town = listing.get("town") or listing["place"].split(",")[0].strip()
+    price = f"₱{listing['price']:,}" + (" a month" if listing_rules.is_rent(listing["category"]) else "")
+    label = listing_rules.CATEGORIES.get(listing["category"], {}).get("label", "Property")
+    summary = f"{label} in {listing['place']}, {price}."
+    about = " ".join((listing.get("description") or "").split())
+    if about:
+        summary += " " + (about if len(about) <= 160 else about[:157].rsplit(" ", 1)[0] + "…")
+    photos = store.list_photos(listing_id)
+    return {
+        "title": f"{listing['title']} · {town} · {price} | SmartLand",
+        "description": summary,
+        "image": f"{SITE_URL}/api/listings/{quote(listing_id)}/photos/{quote(photos[0]['id'])}" if photos else DEFAULT_IMAGE,
+    }
+
+
+# Tags in index.html that a listing replaces, and the two that every page replaces
+_PREVIEW_TAGS = re.compile(r'\s*<(?:meta (?:name|property)="(?:description|og:[^"]+|twitter:[^"]+)"|link rel="canonical")[^>]*>')
+_URL_TAGS = re.compile(r'\s*<(?:meta property="og:url"|link rel="canonical")[^>]*>')
+
+
+def _page_html(template: str, path: str, preview: dict | None, indexable: bool) -> str:
+    """index.html with the head for this page: its own canonical URL and preview, or noindex"""
+    head = (_PREVIEW_TAGS if preview else _URL_TAGS).sub("", template)
+    tags = []
+    if indexable:
+        url = html.escape(f"{SITE_URL}/{path}")
+        tags += [f'<link rel="canonical" href="{url}" />', f'<meta property="og:url" content="{url}" />']
+    else:
+        tags.append('<meta name="robots" content="noindex, nofollow" />')
+    if preview:
+        title, description, image = (html.escape(preview[k]) for k in ("title", "description", "image"))
+        head = re.sub(r"<title>.*?</title>", lambda _: f"<title>{title}</title>", head, count=1, flags=re.S)
+        tags += [
+            f'<meta name="description" content="{description}" />',
+            '<meta property="og:type" content="website" />',
+            '<meta property="og:site_name" content="SmartLand" />',
+            f'<meta property="og:title" content="{title}" />',
+            f'<meta property="og:description" content="{description}" />',
+            f'<meta property="og:image" content="{image}" />',
+            '<meta name="twitter:card" content="summary_large_image" />',
+            f'<meta name="twitter:title" content="{title}" />',
+            f'<meta name="twitter:description" content="{description}" />',
+            f'<meta name="twitter:image" content="{image}" />',
+        ]
+    return head.replace("</head>", "  " + "\n    ".join(tags) + "\n  </head>", 1)
+
+
 # Serve the built web app when STATIC_DIR points at frontend/dist (set in the Docker image)
 STATIC_DIR = os.getenv("STATIC_DIR")
 if STATIC_DIR and os.path.isdir(STATIC_DIR):
@@ -1057,13 +1167,29 @@ if STATIC_DIR and os.path.isdir(STATIC_DIR):
 
     app.mount("/assets", StaticFiles(directory=os.path.join(STATIC_DIR, "assets")), name="assets")
 
+    with open(os.path.join(STATIC_DIR, "index.html"), encoding="utf-8") as f:
+        INDEX_HTML = f.read()
+
     @app.get("/{path:path}", include_in_schema=False)
     async def spa(path: str):
         file = os.path.join(STATIC_DIR, path)
         if path and os.path.isfile(file) and os.path.abspath(file).startswith(os.path.abspath(STATIC_DIR)):
             return FileResponse(file)
-        # React Router handles every other path in the browser
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+        if path == "api" or path.startswith("api/"):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        # React Router draws every page in the browser. The server picks the status code
+        # and the head, so crawlers see a real 404 and chat apps see the listing.
+        route = path.strip("/")
+        if not any(r.fullmatch(route) for r in SPA_ROUTES):
+            return HTMLResponse(_page_html(INDEX_HTML, route, None, indexable=False), status_code=404)
+        preview = None
+        if route.startswith("listing/"):
+            preview = _listing_preview(route.split("/", 1)[1])
+            if preview is None:
+                return HTMLResponse(_page_html(INDEX_HTML, route, None, indexable=False), status_code=404)
+        # Shared reports are someone's own search: they still preview, but stay out of Google
+        indexable = not _is_private(route) and not route.startswith("shared/")
+        return HTMLResponse(_page_html(INDEX_HTML, route, preview, indexable))
 
 if __name__ == "__main__":
     import uvicorn
