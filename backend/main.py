@@ -405,7 +405,7 @@ async def analyze(request: Request, body: AnalyzeRequest, user: dict | None = De
 
         payload = body.data.model_dump()
         if place:
-            payload.update(lat=place["lat"], lon=place["lon"], place_kind=place.get("kind", "site"), measured=body.measured)
+            payload.update(lat=place["lat"], lon=place["lon"], place_kind=place.get("kind", "site"), measured=body.measured, **bir_names(place))
 
         async with httpx.AsyncClient(timeout=30) as client:
             ai_response = await client.post(AI_SERVICE_URL, json=payload)
@@ -420,6 +420,8 @@ async def analyze(request: Request, body: AnalyzeRequest, user: dict | None = De
             "price_high": ai_data.get("price_high"),
             "confidence": ai_data.get("confidence"),
             "comps": ai_data.get("comps", []),
+            # BIR zonal valuation: floor, Department Order, match level, multipliers, p10/p50/p90, 0-100 score
+            "valuation": {k: ai_data.get(k) for k in VALUATION_KEYS},
             "growth_score": ai_data.get("growth_score"),
             "insights": ai_data.get("insights"),
             "news_analysis": ai_data.get("news_analysis"),
@@ -750,6 +752,14 @@ async def listing_phone(request: Request, listing_id: str, user: dict = Depends(
     return {"phone": listing["contact_phone"]}
 
 
+VALUATION_KEYS = ("p10", "p50", "p90", "bir_zonal_floor", "bir_do_ref", "bir_do_year", "bir_match_tier", "bir_match", "multipliers", "confidence_score")
+
+
+def bir_names(place: dict) -> dict:
+    """The place names the AI service needs to look up the BIR zonal value"""
+    return {"municipality": place.get("locality"), "barangay": place.get("barangay"), "province": place.get("province")}
+
+
 async def ai_predict(payload: dict) -> dict:
     async with httpx.AsyncClient(timeout=LOOKUP_TIMEOUT) as client:
         res = await client.post(AI_SERVICE_URL, json=payload)
@@ -781,6 +791,7 @@ async def listing_estimate(request: Request, listing_id: str):
             "lon": place["lon"],
             "place_kind": place.get("kind", "site"),
             "measured": "openstreetmap" in located["sources"].values(),
+            **bir_names(place),
         }
         ai = await ai_predict(payload)
     except httpx.TimeoutException:

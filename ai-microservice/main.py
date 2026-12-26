@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 import pricing
 from data_collectors import geocoder, http, news_collector, osm_collector, places_db
-from reference import LOCALITIES, find_region, nearest
+from reference import LOCALITIES, bir_index, find_region, load_macro, nearest
 
 load_dotenv()
 
@@ -299,6 +299,18 @@ class PredictionRequest(BaseModel):
     measured: bool = False
     # "center" when the location is a whole city or town, "site" for a spot inside one
     place_kind: str = "site"
+    # Names from /locate's place, for the BIR zonal value lookup. Without a
+    # municipality, or where BIR has no schedule, the price uses reference_prices.csv.
+    municipality: str | None = None
+    barangay: str | None = None
+    province: str | None = None
+    street: str | None = None
+    # BIR class code ("RR", "CR", "A14", "I") or group ("residential", "commercial",
+    # "agricultural", "industrial")
+    land_class: str = "residential"
+
+
+VALUATION_KEYS = ("p10", "p50", "p90", "bir_zonal_floor", "bir_do_ref", "bir_do_year", "bir_match_tier", "bir_match", "multipliers", "confidence_score")
 
 
 @app.post("/predict")
@@ -308,7 +320,18 @@ async def predict(request: PredictionRequest):
         data = request.model_dump()
         factors = {k: float(data[k]) for k in FACTOR_KEYS}
         news = extract_news_insights(request.news_text)
-        price = pricing.estimate_price(factors, request.lat, request.lon, request.measured, request.place_kind == "center")
+        price = pricing.estimate_price(
+            factors,
+            request.lat,
+            request.lon,
+            request.measured,
+            request.place_kind == "center",
+            municipality=request.municipality,
+            barangay=request.barangay,
+            province=request.province,
+            street=request.street,
+            land_class=request.land_class,
+        )
         growth = pricing.growth_score(factors, news["sentiment"])
         cat = pricing.category(growth)
 
@@ -323,7 +346,8 @@ async def predict(request: PredictionRequest):
             "insights": generate_insights(price, growth, news, factors),
             "news_analysis": news,
             "feature_analysis": {**factors, **composite_scores(factors)},
-            "method": "comparables-v1",
+            **{k: price[k] for k in VALUATION_KEYS},
+            "method": price["method"],
         }
         logger.info(f"Prediction completed: {cat} - {result['predicted_price_sqm']} PHP/sqm ({price['confidence']})")
         return result
@@ -348,7 +372,12 @@ def generate_insights(price: dict, growth_score: float, news_insights: dict, dat
     else:
         insights.append("Rural prices. Check road access, water, and power before you buy")
 
-    if price["comps"]:
+    if price.get("bir_zonal_floor"):
+        insights.append(
+            f"Starts from the BIR zonal value of {price['bir_zonal_floor']:,.0f} PHP/sqm ({price['bir_do_ref']}), "
+            "the legal floor, brought up to today's prices"
+        )
+    elif price["comps"]:
         c = price["comps"][0]
         if c["distance_km"] < 1:
             insights.append(f"Inside {c['name']}, one of our reference areas")
@@ -388,18 +417,26 @@ def generate_insights(price: dict, growth_score: float, news_insights: dict, dat
 @app.get("/health")
 async def health():
     """Health check endpoint"""
-    return {"status": "healthy", "reference_localities": len(LOCALITIES), "timestamp": datetime.now().isoformat()}
+    bir = bir_index()
+    return {
+        "status": "healthy",
+        "reference_localities": len(LOCALITIES),
+        "bir_zonal": {"available": bir.available, "rows": int(bir.meta.get("rows", 0)), "rdos": bir.meta.get("rdos")},
+        "macro_indices": load_macro() is not None,
+        "timestamp": datetime.now().isoformat(),
+    }
 
 
 @app.get("/models/info")
 async def models_info():
     """What the service uses to score a location"""
     return {
-        "price_model": "Comparables: inverse-distance weighting over reference localities, with a site adjustment",
+        "price_model": "BIR zonal value (legal floor) x time catch-up (BSP RPPI, PSA CPI, construction prices) x economic momentum x zonal-to-market gap x site adjustment; "
+        "comparables over reference localities where BIR has no schedule",
         "growth_model": "Weighted score of infrastructure, economy, access, hazard, and news tone",
-        "data_sources": ["OpenStreetMap Nominatim", "OpenStreetMap Overpass", "Open-Meteo elevation", "Google News RSS"],
+        "data_sources": ["BIR zonal values via BetterGov PH (CC0)", "BSP RPPI", "PSA CPI, construction materials prices, and regional accounts", "OpenStreetMap Nominatim", "OpenStreetMap Overpass", "Open-Meteo elevation", "Google News RSS"],
         "reference_localities": len(LOCALITIES),
-        "version": "comparables-v1",
+        "version": "bir-zonal-macro-v1",
     }
 
 

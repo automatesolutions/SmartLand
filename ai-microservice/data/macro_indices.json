@@ -1,0 +1,54 @@
+{
+  "as_of": "2026-12",
+  "notes": "Year-on-year percent changes, keyed by period. A period is a year (\"2024\"), a quarter (\"2025-Q1\") or a month (\"2025-03\"); the most precise one wins for any date it covers. Values marked approximate in a series' status are estimates compiled for SmartLand; replace them with the cited release when you update this file. The service only reads this file, it never fetches anything.",
+  "weights": {
+    "time": {"rppi": 0.6, "cpi": 0.3, "cmpi": 0.1},
+    "econ": {"regional": 0.7, "national": 0.3}
+  },
+  "rppi": {
+    "source": "BSP Residential Real Estate Price Index (hedonic), quarterly. https://www.bsp.gov.ph/SitePages/Statistics/RealEstate.aspx",
+    "status": "NCR 2025-Q1 to Q3 and AONCR 2025-Q1 and Q3 from BSP RPPI reports; 2025-Q4, AONCR 2025-Q2, and 2016 to 2024 annual averages approximate; 2026 assumed",
+    "NCR": {
+      "2016": 5.0, "2017": 5.0, "2018": 6.0, "2019": 6.0, "2020": 1.0, "2021": 0.0,
+      "2022": 4.0, "2023": 6.0, "2024": 8.0,
+      "2025-Q1": 13.9, "2025-Q2": 2.4, "2025-Q3": 2.3, "2025-Q4": 2.3,
+      "2026": 3.0
+    },
+    "AONCR": {
+      "2016": 5.0, "2017": 5.0, "2018": 5.0, "2019": 5.0, "2020": 3.0, "2021": 4.0,
+      "2022": 5.0, "2023": 6.0, "2024": 7.0,
+      "2025-Q1": 3.0, "2025-Q2": 8.0, "2025-Q3": 1.6, "2025-Q4": 1.2,
+      "2026": 3.0
+    }
+  },
+  "cpi": {
+    "source": "PSA Consumer Price Index, monthly, all items (2018=100). https://psa.gov.ph/price-indices/cpi-ir",
+    "status": "National annual averages from PSA releases; 2026 assumed. Add a series named after a region (as in regions.csv, e.g. \"Caraga\") to use that region's CPI instead of the national one",
+    "national": {
+      "2016": 1.3, "2017": 2.9, "2018": 5.2, "2019": 2.4, "2020": 2.4, "2021": 3.9,
+      "2022": 5.8, "2023": 6.0, "2024": 3.2, "2025": 1.7, "2026": 3.0
+    }
+  },
+  "cmpi": {
+    "source": "PSA Construction Materials Wholesale and Retail Price Indices (CMWPI/CMRPI), monthly, NCR. https://psa.gov.ph/price-indices/cmwpi",
+    "status": "Approximate annual averages; 2026 assumed",
+    "national": {
+      "2016": 1.0, "2017": 2.0, "2018": 4.0, "2019": 1.0, "2020": 0.5, "2021": 4.0,
+      "2022": 7.0, "2023": 4.0, "2024": 2.0, "2025": 1.0, "2026": 1.5
+    }
+  },
+  "grdp_growth": {
+    "source": "PSA Regional Accounts of the Philippines, latest GRDP growth (percent). https://psa.gov.ph/statistics/regional-accounts",
+    "status": "Same figures as regions.csv; Caraga 2023 from PSA RSSO XIII. Check against the latest release",
+    "Metro Manila": 5.6, "Calabarzon": 5.0, "Central Luzon": 6.4, "Cordillera Administrative Region": 4.4,
+    "Ilocos Region": 6.3, "Cagayan Valley": 6.0, "Bicol Region": 6.3, "Mimaropa": 4.3,
+    "Western Visayas": 6.0, "Negros Island Region": 6.0, "Central Visayas": 6.4, "Eastern Visayas": 6.7,
+    "Zamboanga Peninsula": 5.1, "Northern Mindanao": 5.7, "Davao Region": 7.6, "Soccsksargen": 4.3,
+    "Caraga": 4.9, "Bangsamoro": 4.1
+  },
+  "gdp_growth": {
+    "source": "PSA National Accounts, real GDP growth (percent). https://psa.gov.ph/statistics/national-accounts",
+    "status": "2025 full year from PSA (January 2026 release)",
+    "2022": 7.6, "2023": 5.5, "2024": 5.7, "2025": 4.4
+  }
+}

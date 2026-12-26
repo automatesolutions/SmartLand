@@ -26,6 +26,12 @@ if (-not (Test-Path "$root/ai-microservice/data/places_ph.sqlite")) {
   Write-Warning "ai-microservice/data/places_ph.sqlite is missing. Build it first: cd ai-microservice; pip install -r requirements-etl.txt; python -m etl.build_places"
 }
 
+# The land valuation must pass its checks (BIR lookups, legal floor, fallbacks) before it ships
+$aiPython = "$root/ai-microservice/venv/Scripts/python.exe"
+if (-not (Test-Path $aiPython)) { $aiPython = "python" }
+& $aiPython "$root/ai-microservice/scripts/validate_valuation.py"
+if ($LASTEXITCODE) { Write-Error "Valuation checks failed; not deploying"; exit $LASTEXITCODE }
+
 gcloud run deploy smartland-ai --source "$root/ai-microservice" --project $Project --region $Region `
   --allow-unauthenticated --memory 512Mi --max-instances 3 --quiet
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
