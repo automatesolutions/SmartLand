@@ -1,6 +1,5 @@
 """Taken in SmartLand: the camera pass, distance from the pin, AI and editing labels, and the listing record"""
 
-import struct
 import time
 
 import jwt
@@ -9,24 +8,14 @@ import pytest
 import capture
 import media_check
 import video_storage
+from tests import photos
 from tests.test_crm import LISTING, post_listing
 
 
 def jpeg(**tags) -> bytes:
-    """A tiny JPEG with EXIF make, model, and software, as phones and editors write them"""
-    ids = {"make": 0x010F, "model": 0x0110, "software": 0x0131}
-    items = [(ids[k], v.encode() + b"\x00") for k, v in tags.items()]
-    entries, blobs = b"", b""
-    data_at = 8 + 2 + 12 * len(items) + 4
-    for tag, raw in items:
-        if len(raw) <= 4:
-            entries += struct.pack("<HHI", tag, 2, len(raw)) + raw.ljust(4, b"\x00")
-        else:
-            entries += struct.pack("<HHI", tag, 2, len(raw)) + struct.pack("<I", data_at + len(blobs))
-            blobs += raw
-    tiff = b"II*\x00" + struct.pack("<I", 8) + struct.pack("<H", len(items)) + entries + b"\x00\x00\x00\x00" + blobs
-    app1 = b"Exif\x00\x00" + tiff
-    return b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xda\x00\x02" + b"\x11" * 300 + b"\xff\xd9"
+    """A real JPEG with EXIF make, model, and software, as phones and editors write them.
+    Each set of tags is a different picture."""
+    return photos.jpeg(seed=sum(map(ord, "".join(f"{k}{v}" for k, v in tags.items()))), **tags)
 
 
 def test_reading_what_files_say():

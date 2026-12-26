@@ -11,6 +11,7 @@ import os
 import secrets
 import sqlite3
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import db
 import listing_rules
@@ -332,9 +333,10 @@ def _append_event(conn: sqlite3.Connection, listing_id: str, kind: str, payload:
     ).fetchone()
     seq, prev = (last["seq"] + 1, last["hash"]) if last else (1, listing_rules.GENESIS)
     at = _now()
+    fingerprint = listing_rules.event_hash(prev, seq, kind, payload, at)
     conn.execute(
-        "INSERT INTO listing_events VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (listing_id, seq, kind, listing_rules.canonical(payload), at, prev, listing_rules.event_hash(prev, seq, kind, payload, at)),
+        "INSERT INTO listing_events (listing_id, seq, kind, payload, created_at, prev_hash, hash, sig) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (listing_id, seq, kind, listing_rules.canonical(payload), at, prev, fingerprint, listing_rules.event_signature(fingerprint)),
     )
 
 
@@ -511,25 +513,102 @@ def get_photo(photo_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-def add_photo(listing_id: str, sha256: str, mime: str, size: int, alt: str, proof: dict | None = None) -> dict:
-    """`proof`: source, taken_at, distance_m, accuracy_m, check_label, check_detail. The photo's
-    fingerprint goes into the listing's record, so a swapped photo can't pass for the original."""
+def add_photo(
+    listing_id: str, sha256: str, mime: str, size: int, alt: str, proof: dict | None = None, evidence: dict | None = None
+) -> dict:
+    """`proof`: source, taken_at, distance_m, accuracy_m, check_label, check_detail. `evidence`: the
+    private Evidence Bundle from the photo checks (main.upload_photo). The photo's fingerprint, and
+    the bundle's digest, go into the listing's record, so a swapped photo or an edited bundle can't
+    pass for the original."""
     photo_id = secrets.token_urlsafe(9)
     p = proof or {}
+    e = evidence or {}
     now = _now()
+    event = {"id": photo_id, "sha256": sha256, "source": p.get("source", "upload"), "distance_m": p.get("distance_m")}
+    if evidence:
+        event.update(
+            {k: e.get(k) for k in ("public_sha256", "dhash", "nonce_id", "capture_mode", "captured_at", "accuracy_m", "distance_to_pin_m", "trust_tier", "photo_trust_score")},
+            flags=[f["code"] for f in e.get("flags", [])],
+            evidence_sha256=listing_rules.evidence_digest(evidence),
+        )
     with _lock:
         conn = _db()
         last = conn.execute("SELECT COALESCE(MAX(position), -1) AS p FROM photos WHERE listing_id = ?", (listing_id,)).fetchone()
         conn.execute(
             """INSERT INTO photos (id, listing_id, sha256, mime, size, alt, position, uploaded_at,
-                                   source, taken_at, distance_m, accuracy_m, check_label, check_detail)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                   source, taken_at, distance_m, accuracy_m, check_label, check_detail,
+                                   public_sha256, dhash, trust_tier, trust_score, trust_flags, capture_mode, captured_at, evidence)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (photo_id, listing_id, sha256, mime, size, alt, last["p"] + 1, now, p.get("source", "upload"), p.get("taken_at"),
-             p.get("distance_m"), p.get("accuracy_m"), p.get("check_label"), p.get("check_detail")),
+             p.get("distance_m"), p.get("accuracy_m"), p.get("check_label"), p.get("check_detail"),
+             e.get("public_sha256"), e.get("dhash"), e.get("trust_tier"), e.get("photo_trust_score"),
+             json.dumps(e["flags"]) if evidence else None, e.get("capture_mode"), e.get("captured_at"),
+             listing_rules.canonical(evidence) if evidence else None),
         )
-        _append_event(conn, listing_id, "photo", {"id": photo_id, "sha256": sha256, "source": p.get("source", "upload"), "distance_m": p.get("distance_m")})
+        _append_event(conn, listing_id, "photo", event)
         conn.commit()
     return get_photo(photo_id)
+
+
+def other_fingerprints(listing_id: str) -> list[tuple[str, str]]:
+    """(listing_id, dhash) for every photo on every other listing"""
+    with _lock:
+        rows = _db().execute("SELECT listing_id, dhash FROM photos WHERE dhash IS NOT NULL AND listing_id != ?", (listing_id,)).fetchall()
+    return [(r["listing_id"], r["dhash"]) for r in rows]
+
+
+def last_photo_position(listing_id: str) -> dict | None:
+    """Where and when the listing's latest located photo was taken, from its Evidence Bundle:
+    {lat, lng, accuracy_m, captured_at}"""
+    with _lock:
+        rows = _db().execute(
+            "SELECT evidence FROM photos WHERE listing_id = ? AND evidence IS NOT NULL ORDER BY uploaded_at DESC LIMIT 20", (listing_id,)
+        ).fetchall()
+    for r in rows:
+        e = json.loads(r["evidence"])
+        where = e.get("live_gps") or e.get("exif_gps")
+        if where and e.get("captured_at"):
+            return {"lat": where["lat"], "lng": where.get("lng", where.get("lon")), "accuracy_m": e.get("accuracy_m") or 0, "captured_at": e["captured_at"]}
+    return None
+
+
+# One-time capture tickets (migration 009). Live ones last 15 minutes; offline ones a day,
+# so a seller can fetch them in town and shoot where there's no signal.
+NONCE_MINUTES = {"live": 15, "offline": 24 * 60}
+
+
+def issue_nonce(listing_id: str, user_id: str, mode: str) -> dict:
+    nonce_id = secrets.token_urlsafe(18)
+    issued = datetime.now(timezone.utc)
+    expires = issued + timedelta(minutes=NONCE_MINUTES[mode])
+    row = {"id": nonce_id, "listing_id": listing_id, "user_id": user_id, "mode": mode, "issued_at": issued.isoformat(), "expires_at": expires.isoformat()}
+    with db.transaction() as c:
+        c.execute(
+            "INSERT INTO capture_nonces (id, listing_id, user_id, mode, issued_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+            tuple(row.values()),
+        )
+    return row
+
+
+def use_nonce(nonce_id: str, listing_id: str, user_id: str) -> tuple[dict | None, str | None]:
+    """Spends a ticket. Returns (ticket, None), or (None, why): "unknown", "used", or "expired".
+    A ticket for another listing or person is "unknown"."""
+    now = _now()
+    with _lock:
+        conn = _db()
+        row = conn.execute("SELECT * FROM capture_nonces WHERE id = ?", (nonce_id,)).fetchone()
+        if row is None or row["listing_id"] != listing_id or row["user_id"] != user_id:
+            return None, "unknown"
+        if row["used_at"]:
+            return None, "used"
+        if row["expires_at"] <= now:
+            return None, "expired"
+        # The WHERE makes it one-time even if two uploads race
+        cur = conn.execute("UPDATE capture_nonces SET used_at = ? WHERE id = ? AND used_at IS NULL", (now, nonce_id))
+        conn.commit()
+        if cur.rowcount == 0:
+            return None, "used"
+    return {**dict(row), "used_at": now}, None
 
 
 def delete_photo(listing_id: str, photo_id: str) -> bool:

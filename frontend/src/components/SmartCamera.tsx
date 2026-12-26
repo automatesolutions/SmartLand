@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
-import { BadgeCheck, Camera, MapPin, SwitchCamera, X } from 'lucide-react'
-import type { CaptureInfo } from '../lib/api'
+import { BadgeCheck, Camera, CloudOff, MapPin, SwitchCamera, X } from 'lucide-react'
+import { watchGps, type GpsLock } from '../lib/capture'
 
 const LONG_SIDE = 1920
 
 /** SmartLand's own photo camera: full screen, live from the phone's camera, never the gallery.
- * The photo is made from the live picture, so it can't be a file edited somewhere else. */
-export function SmartCamera({ capture, onShot, onClose }: { capture: CaptureInfo; onShot: (file: File) => void; onClose: () => void }) {
+ * The photo is made from the live picture, so it can't be a file edited somewhere else. While it's
+ * open it reads the phone's GPS, and each photo goes out with the last few reads. `offline`: the
+ * photo stays on the phone and is uploaded later, for lots with no signal. */
+export function SmartCamera({ offline, onShot, onClose }: { offline: boolean; onShot: (file: File, lock: GpsLock) => void; onClose: () => void }) {
   const video = useRef<HTMLVideoElement>(null)
   const [facing, setFacing] = useState<'environment' | 'user'>('environment')
   const [problem, setProblem] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
+  const [lock, setLock] = useState<GpsLock>({ accuracy: null, samples: [], ready: false, problem: null })
+  useEffect(() => watchGps(setLock), [])
 
   useEffect(() => {
     let stream: MediaStream | null = null
@@ -37,26 +41,28 @@ export function SmartCamera({ capture, onShot, onClose }: { capture: CaptureInfo
     canvas.width = Math.round(v.videoWidth * scale)
     canvas.height = Math.round(v.videoHeight * scale)
     canvas.getContext('2d')!.drawImage(v, 0, 0, canvas.width, canvas.height)
+    // The GPS reads as they were when the shutter was pressed
+    const taken = lock
     canvas.toBlob(
       (blob) => {
-        if (blob) onShot(new File([blob], `smartland-${Date.now()}.jpg`, { type: 'image/jpeg' }))
+        if (blob) onShot(new File([blob], `smartland-${Date.now()}.jpg`, { type: 'image/jpeg' }), taken)
       },
       'image/jpeg',
       0.88,
     )
   }
 
-  const located = capture.accuracy !== undefined
+  const gps = lock.accuracy === null ? (lock.problem ?? 'Finding your location') : `Accuracy: ${Math.round(lock.accuracy)} m · ${lock.ready ? 'Ready' : 'Hold still'}`
   return (
     <div role="dialog" aria-modal="true" aria-label="SmartLand camera" className="fixed inset-0 z-50 flex flex-col bg-black text-on-tile">
       <header className="flex items-center gap-sm px-md pt-[max(env(safe-area-inset-top),0.75rem)] pb-sm">
         <p className="inline-flex flex-1 items-center gap-xxs text-caption font-semibold">
-          <BadgeCheck size={16} aria-hidden />
-          Taken in SmartLand
+          {offline ? <CloudOff size={16} aria-hidden /> : <BadgeCheck size={16} aria-hidden />}
+          {offline ? 'Offline capture' : 'Live capture'}
         </p>
-        <p className="inline-flex items-center gap-xxs text-caption text-on-tile-secondary">
+        <p role="status" className={`inline-flex items-center gap-xxs text-caption ${lock.ready ? 'text-positive-on-tile' : 'text-on-tile-secondary'}`}>
           <MapPin size={14} aria-hidden />
-          {located ? `Location within ${Math.round(capture.accuracy!)} m` : 'Location off'}
+          {gps}
         </p>
         <button type="button" onClick={onClose} aria-label="Close the camera" className="press inline-flex size-tap items-center justify-center rounded-pill">
           <X size={22} aria-hidden />
@@ -71,9 +77,13 @@ export function SmartCamera({ capture, onShot, onClose }: { capture: CaptureInfo
           <video ref={video} autoPlay playsInline muted onLoadedMetadata={() => setReady(true)} className="absolute inset-0 size-full object-contain" />
         )}
       </div>
-      {!located && !problem && (
+      {!problem && (
         <p className="px-md pt-xs text-center text-caption text-on-tile-secondary">
-          Allow location to show buyers the photo was taken at the property.
+          {offline
+            ? 'Photos stay on this phone with their GPS reads. Upload them when you have signal again.'
+            : lock.ready
+              ? 'Ready. Photos taken now can earn the Gold badge.'
+              : 'Hold the phone still for a few seconds so GPS can lock on.'}
         </p>
       )}
       <footer className="flex items-center justify-center gap-xl px-md pt-sm pb-[max(env(safe-area-inset-bottom),1.25rem)]">

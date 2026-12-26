@@ -3,6 +3,7 @@ import { MapPin } from 'lucide-react'
 import type { Listing } from '../lib/api'
 import { formatPeso } from '../lib/format'
 import { categoryByKey, formatArea, km, listingPrice, pricePerSqm, titleMissing } from '../lib/listings'
+import { TrustTierBadge } from './PhotoTrust'
 import { CredibilityChip, TrustBadges } from './Trust'
 
 /** One listing in a list. `n` matches its marker on the map. */
@@ -23,8 +24,9 @@ export function ListingCard({ listing, n }: { listing: Listing; n?: number }) {
       )}
       <span className="flex min-w-0 flex-1 flex-col gap-xxs">
         {listing.photos[0] && (
-          <span className="mb-xxs block aspect-[16/9] w-full overflow-hidden rounded-md border border-hairline bg-surface-raised">
+          <span className="relative mb-xxs block aspect-[16/9] w-full overflow-hidden rounded-md border border-hairline bg-surface-raised">
             <img src={listing.photos[0].url} alt={listing.photos[0].alt} loading="lazy" className="block size-full object-cover" />
+            {listing.photos[0].verification && <TrustTierBadge v={listing.photos[0].verification} compact overlay className="absolute bottom-xs left-xs" />}
           </span>
         )}
         <span className="flex flex-wrap items-baseline justify-between gap-x-sm">

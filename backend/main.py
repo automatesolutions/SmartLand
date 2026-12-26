@@ -1,10 +1,12 @@
 import asyncio
 import hashlib
 import html
+import json
 import os
 import re
 import time
 from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from urllib.parse import quote
 
@@ -32,11 +34,11 @@ import team_files_repo
 import crm
 import crm_repo
 import listing_rules
-import media_check
 import orgs_repo
 import performance
 import performance_repo
 import permissions
+import photo_verify
 import storage
 import store
 import videos
@@ -633,6 +635,31 @@ def _photo_view(photo: dict) -> dict:
         "alt": photo["alt"],
         "url": f"/api/listings/{photo['listing_id']}/photos/{photo['id']}",
         "proof": capture.proof(photo),
+        "verification": _photo_verification(photo),
+    }
+
+
+def _photo_verification(photo: dict) -> dict | None:
+    """What buyers see of a photo's checks: tier, score, every deduction, distance to the pin,
+    EXIF, and the duplicate check. Never the raw EXIF or GPS, which stay in the private bundle.
+    None for photos added before the checks existed."""
+    if not photo.get("evidence"):
+        return None
+    e = json.loads(photo["evidence"])
+    found = e.get("exif_findings") or {}
+    exif_status = "edited" if found.get("edited") else "stripped" if found.get("stripped") else "stale" if found.get("stale") or found.get("future") else "intact"
+    distance = e.get("distance_to_pin_m")
+    return {
+        "tier": e["trust_tier"],
+        "score": e["photo_trust_score"],
+        "flags": e["flags"],
+        "capture_mode": e["capture_mode"],
+        "captured_at": e.get("captured_at"),
+        "distance_to_pin_m": round(distance) if distance is not None else None,
+        "accuracy_m": round(e["accuracy_m"]) if e.get("accuracy_m") is not None else None,
+        "exif_status": exif_status,
+        "camera": " ".join(v for v in ((e.get("exif") or {}).get("make"), (e.get("exif") or {}).get("model")) if v) or None,
+        "duplicate": bool(e.get("duplicate_listing_ids")),
     }
 
 
@@ -813,7 +840,7 @@ async def listing_record(listing_id: str):
     if store.get_listing(listing_id) is None:
         raise HTTPException(status_code=404, detail="This listing was removed or never existed")
     events = store.listing_events(listing_id)
-    return {"intact": listing_rules.verify_chain(events), "events": events}
+    return {"intact": listing_rules.verify_chain(events, listing_rules.audit_secret()), "events": events}
 
 
 @app.post("/api/listings", status_code=201)
@@ -890,6 +917,112 @@ async def upload_document(
     return _doc_view(doc, private=True)
 
 
+class NonceRequest(BaseModel):
+    listing_id: str = Field(min_length=1, max_length=40)
+    # live: 15 minutes, for a photo taken now. offline: 24 hours, fetched in town for a lot with no signal.
+    mode: Literal["live", "offline"] = "live"
+
+
+@app.post("/api/photos/capture-nonce", status_code=201)
+@limiter.limit("120/hour")
+async def capture_nonce(request: Request, body: NonceRequest, user: dict = Depends(authenticate)):
+    """A one-time ticket for one photo on your own listing. The photo it's sent with can earn the
+    Gold badge (live) or the Silver one (offline). Each ticket works once."""
+    _editable_by(user, body.listing_id)
+    n = store.issue_nonce(body.listing_id, user["id"], body.mode)
+    return {"nonce_id": n["id"], "listing_id": n["listing_id"], "mode": n["mode"], "issued_at": n["issued_at"], "expires_at": n["expires_at"]}
+
+
+NONCE_REFUSED = {
+    "used": (409, "This capture ticket was already used. Take the photo again with SmartLand’s camera."),
+    "expired": (410, "This capture ticket ran out. Take the photo again, or upload it as a gallery photo."),
+    "unknown": (422, "This capture ticket isn’t for this listing. Take the photo again with SmartLand’s camera."),
+}
+# EXIF time has no zone; phones in the Philippines write local time
+PH_TIME = timezone(timedelta(hours=8))
+
+
+def _when(value: str | float | None) -> datetime | None:
+    """A time from the phone: ISO 8601, or milliseconds since 1970"""
+    if value in (None, ""):
+        return None
+    try:
+        if isinstance(value, (int, float)) or re.fullmatch(r"\d{10,14}(\.\d+)?", str(value)):
+            return datetime.fromtimestamp(float(value) / 1000, timezone.utc)
+        t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _check_photo(data: bytes, mime: str, listing: dict, user_id: str, nonce: dict | None, mode: str, reusable_pass: bool,
+                 samples: list[dict], client_time: str | None) -> tuple[bytes, dict]:
+    """Runs every photo check (README.md, "GPS-verified photo anti-fraud engine") and returns the
+    public copy, without EXIF, and the private Evidence Bundle. Raises photo_verify.BadImage."""
+    img = photo_verify.open_image(data)
+    now = datetime.now(timezone.utc)
+    exif = photo_verify.read_exif(img)
+    findings = photo_verify.exif_findings(exif, data, now)
+    fingerprint = photo_verify.dhash(img)
+    public = photo_verify.public_copy(img, mime)
+
+    nonce_ok = nonce is not None and mode != "gallery"
+    # The phone's GPS reads place the photo only when it was taken live with a ticket or pass.
+    # For a gallery photo they'd say where the phone is now, not where the photo was taken.
+    live = photo_verify.summarize_samples(samples) if (nonce_ok or reusable_pass) else None
+    exif_time = datetime.fromisoformat(exif["taken_at"]).replace(tzinfo=PH_TIME) if exif.get("taken_at") else None
+
+    captured = None
+    if nonce_ok or reusable_pass:
+        issued = datetime.fromisoformat(nonce["issued_at"]) if nonce else now - timedelta(minutes=capture.CAPTURE_MINUTES)
+        for t in (_when(client_time), _when(samples[0]["timestamp"]) if samples and samples[0]["timestamp"] else None):
+            # Only a time between the ticket and now is believable
+            if t and issued - timedelta(minutes=1) <= t <= now + timedelta(minutes=2):
+                captured = t
+                break
+        captured = captured or now
+    elif exif_time:
+        captured = exif_time
+    taken_before_ticket = bool(nonce_ok and exif_time and exif_time < datetime.fromisoformat(nonce["issued_at"]) - timedelta(minutes=10))
+
+    where = {"lat": live["lat"], "lng": live["lng"]} if live else ({"lat": exif["gps"]["lat"], "lng": exif["gps"]["lon"]} if exif.get("gps") else None)
+    distance = photo_verify.distance_m(where["lat"], where["lng"], listing["lat"], listing["lon"]) if where else None
+    current = {**where, "accuracy_m": live["accuracy_m"] if live else 0, "captured_at": captured.isoformat()} if where and captured else None
+    speed = photo_verify.speed_kmh(store.last_photo_position(listing["id"]), current)
+    dupes = photo_verify.duplicates(fingerprint, store.other_fingerprints(listing["id"]))
+    jitter = photo_verify.jitter(live)
+
+    trust = listing_rules.photo_trust({
+        "capture_mode": mode, "nonce_ok": nonce_ok, "reusable_pass": reusable_pass, "exif": findings, "live": live,
+        "jitter": jitter, "distance_m": distance, "speed_kmh": speed, "duplicate_ids": dupes, "taken_before_ticket": taken_before_ticket,
+    })
+    evidence = {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "public_sha256": hashlib.sha256(public).hexdigest(),
+        "dhash": fingerprint,
+        "mime": mime,
+        "size": len(data),
+        "exif": {k: exif.get(k) for k in ("make", "model", "software", "taken_at", "present")},
+        "exif_gps": exif.get("gps"),
+        "exif_findings": {k: findings[k] for k in ("stripped", "edited", "stale", "future", "ai", "label", "detail")},
+        "live_gps": {k: live[k] for k in ("lat", "lng", "accuracy_m", "spread_m", "samples")} if live else None,
+        "gps_samples": samples if live else [],
+        "accuracy_m": live["accuracy_m"] if live else None,
+        "distance_to_pin_m": round(distance, 1) if distance is not None else None,
+        "pin": {"lat": listing["lat"], "lon": listing["lon"]},
+        "nonce_id": nonce["id"] if nonce else None,
+        "nonce_mode": nonce["mode"] if nonce else None,
+        "capture_mode": trust["capture_mode"],
+        "captured_at": captured.isoformat() if captured else None,
+        "uploaded_by": user_id,
+        "jitter": jitter,
+        "speed_kmh": speed,
+        "duplicate_listing_ids": dupes,
+        **{k: trust[k] for k in ("trust_tier", "photo_trust_score", "flags")},
+    }
+    return public, evidence
+
+
 @app.post("/api/listings/{listing_id}/photos", status_code=201)
 @limiter.limit("60/hour")
 async def upload_photo(
@@ -897,7 +1030,13 @@ async def upload_photo(
     listing_id: str,
     alt: str = Form(..., min_length=3, max_length=200),
     file: UploadFile = File(...),
-    # From SmartLand's camera: its pass (capture.py) and where the phone was
+    # From SmartLand's camera: a one-time ticket (POST /api/photos/capture-nonce), how the photo
+    # was taken, the phone's GPS reads as JSON [{lat, lng, accuracy_m, timestamp}], and when
+    nonce_id: str | None = Form(default=None, max_length=100),
+    capture_mode: Literal["live", "offline_nonce", "gallery"] | None = Form(default=None),
+    gps_samples: str | None = Form(default=None, max_length=4000),
+    captured_at: str | None = Form(default=None, max_length=40),
+    # SmartLand's older camera pass (capture.py) and one GPS read, still taken from older pages
     capture_pass: str | None = Form(default=None, max_length=1000),
     lat: float | None = Form(default=None),
     lon: float | None = Form(default=None),
@@ -906,8 +1045,9 @@ async def upload_photo(
 ):
     """Adds a public photo to your own listing. `alt` describes the photo for
     people who can't see it. Title documents never go here: they stay private.
-    Every photo is checked for AI and editing labels; one taken with SmartLand's
-    camera, with a valid pass, is marked "Taken in SmartLand"."""
+    Every photo gets a Photo Trust Score and a tier (Gold, Silver, or flagged) from its
+    ticket, GPS, EXIF, and a check for the same picture on other listings. Buyers get a
+    copy without EXIF; the checks are sealed into the listing's record."""
     _editable_by(user, listing_id)
     listing = store.get_listing(listing_id)
     if len(store.list_photos(listing_id)) >= listing_rules.MAX_PHOTOS:
@@ -918,27 +1058,87 @@ async def upload_photo(
     mime = _sniff(data[:16])
     if mime not in listing_rules.PHOTO_TYPES:
         raise HTTPException(status_code=415, detail="Upload a JPG, PNG, or WebP photo.")
-    digest = hashlib.sha256(data).hexdigest()
-    found = media_check.inspect(data)
+    try:
+        await asyncio.to_thread(photo_verify.open_image, data)
+    except photo_verify.BadImage:
+        raise HTTPException(status_code=422, detail="We couldn’t open this photo. Take it again, or pick another one.")
+
+    # The ticket is spent only once the file is known to be a real photo
+    nonce = None
+    if nonce_id:
+        nonce, why = store.use_nonce(nonce_id, listing_id, user["id"])
+        if why:
+            status, detail = NONCE_REFUSED[why]
+            raise HTTPException(status_code=status, detail=detail)
+    mode = capture_mode or ("live" if nonce and nonce["mode"] == "live" else "offline_nonce" if nonce else "gallery")
+    if nonce and mode != "gallery":
+        # The ticket decides the mode: a live ticket can't be passed off as offline, or the reverse
+        mode = "live" if nonce["mode"] == "live" else "offline_nonce"
+    reusable_pass = nonce is None and capture.valid(capture_pass, listing_id, user["id"])
+    samples = photo_verify.parse_samples(gps_samples)
+    if not samples and lat is not None and lon is not None and accuracy is not None:
+        samples = photo_verify.parse_samples(json.dumps([{"lat": lat, "lng": lon, "accuracy_m": accuracy}]))
+
+    try:
+        public, evidence = await asyncio.to_thread(_check_photo, data, mime, listing, user["id"], nonce, mode, reusable_pass, samples, captured_at)
+    except photo_verify.BadImage:
+        raise HTTPException(status_code=422, detail="We couldn’t open this photo. Take it again, or pick another one.")
+    except Exception as e:
+        logger.error(f"Photo checks failed on {listing_id}: {e!r}")
+        raise HTTPException(status_code=422, detail="We couldn’t check this photo. Take it again, or pick another one.")
+
+    found = evidence["exif_findings"]
     proof = {"source": "upload", "check_label": found["label"], "check_detail": found["detail"]}
-    # A file that says it's AI-made never counts as taken in SmartLand, pass or not
-    if capture.valid(capture_pass, listing_id, user["id"]) and found["label"] not in ("ai", "ai_edited"):
-        distance, sure = capture.where(listing, lat, lon, accuracy)
-        proof.update(source="camera", taken_at=db.now(), distance_m=distance, accuracy_m=sure)
-    storage.files.put(f"photos/{digest}.{listing_rules.PHOTO_TYPES[mime]}", data, mime)
-    photo = store.add_photo(listing_id, digest, mime, len(data), alt.strip(), proof)
+    # A file that says it's AI-made never counts as taken in SmartLand, ticket or not
+    if (evidence["nonce_id"] and mode != "gallery" or reusable_pass) and not found["ai"]:
+        live = evidence["live_gps"]
+        distance = round(evidence["distance_to_pin_m"]) if live and evidence["distance_to_pin_m"] is not None else None
+        proof.update(source="camera", taken_at=evidence["captured_at"], distance_m=distance, accuracy_m=round(live["accuracy_m"]) if live else None)
+    ext = listing_rules.PHOTO_TYPES[mime]
+    # The original stays private as evidence; buyers only ever get the copy without EXIF
+    storage.files.put(f"photos/{evidence['sha256']}.{ext}", data, mime)
+    storage.files.put(f"photos/{evidence['public_sha256']}.{ext}", public, mime)
+    photo = store.add_photo(listing_id, evidence["sha256"], mime, len(data), alt.strip(), proof, evidence)
     return _photo_view(photo)
+
+
+@app.get("/api/listings/{listing_id}/photos/{photo_id}/verification")
+async def photo_verification(listing_id: str, photo_id: str):
+    """Checks one photo against the listing's record: the chain of fingerprints is intact from
+    GENESIS, and the photo's file and Evidence Bundle are the ones sealed when it was uploaded"""
+    photo = store.get_photo(photo_id)
+    if photo is None or photo["listing_id"] != listing_id or store.get_listing(listing_id) is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    events = store.listing_events(listing_id)
+    sealed = next((e for e in events if e["kind"] == "photo" and e["payload"].get("id") == photo_id), None)
+    evidence = json.loads(photo["evidence"]) if photo.get("evidence") else None
+    return {
+        "chain_intact": listing_rules.verify_chain(events, listing_rules.audit_secret()),
+        "signed": bool(sealed and sealed.get("sig")),
+        "sealed": sealed is not None,
+        "file_matches": bool(sealed and sealed["payload"].get("sha256") == photo["sha256"]),
+        "evidence_matches": bool(sealed and evidence and sealed["payload"].get("evidence_sha256") == listing_rules.evidence_digest(evidence)),
+        "event_seq": sealed["seq"] if sealed else None,
+        "event_hash": sealed["hash"] if sealed else None,
+    }
 
 
 @app.get("/api/listings/{listing_id}/photos/{photo_id}")
 async def photo_file(listing_id: str, photo_id: str):
-    """A listing photo. Public, and cached for a long time since it never changes."""
+    """A listing photo, without its EXIF. Public, and cached for a long time since it never changes."""
     photo = store.get_photo(photo_id)
     if photo is None or photo["listing_id"] != listing_id or store.get_listing(listing_id) is None:
         raise HTTPException(status_code=404, detail="Photo not found")
-    data = storage.files.read(f"photos/{photo['sha256']}.{listing_rules.PHOTO_TYPES[photo['mime']]}")
+    ext = listing_rules.PHOTO_TYPES[photo["mime"]]
+    data = storage.files.read(f"photos/{photo.get('public_sha256') or photo['sha256']}.{ext}")
     if data is None:
         raise HTTPException(status_code=410, detail="This photo is gone.")
+    if not photo.get("public_sha256"):
+        # Added before public copies existed: take the EXIF out on the way
+        try:
+            data = await asyncio.to_thread(lambda: photo_verify.public_copy(photo_verify.open_image(data), photo["mime"]))
+        except Exception:
+            raise HTTPException(status_code=410, detail="This photo can’t be shown.")
     return Response(content=data, media_type=photo["mime"], headers={
         "Cache-Control": "public, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",

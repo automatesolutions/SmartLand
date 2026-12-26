@@ -412,12 +412,75 @@ export interface CaptureInfo {
   accuracy?: number
 }
 
+/** One deduction from a photo's trust score (backend/listing_rules.py, PHOTO_PENALTIES) */
+export interface PhotoFlag {
+  code: string
+  /** Zero or negative */
+  points: number
+  text: string
+}
+
+/** What a photo's checks found (backend/photo_verify.py). Never the raw EXIF or GPS. */
+export interface PhotoVerification {
+  /** A: live site-verified (Gold). B: offline ticket or gallery original (Silver). flagged: for review. */
+  tier: 'A' | 'B' | 'flagged'
+  /** 0 to 100. A is 85 to 100, B 55 to 79, flagged below 55. */
+  score: number
+  flags: PhotoFlag[]
+  capture_mode: 'live' | 'offline_nonce' | 'reusable_pass' | 'gallery'
+  captured_at: string | null
+  distance_to_pin_m: number | null
+  accuracy_m: number | null
+  exif_status: 'intact' | 'stripped' | 'stale' | 'edited'
+  camera: string | null
+  duplicate: boolean
+}
+
+/** Whether a photo still matches what was sealed in the listing's record */
+export interface PhotoSeal {
+  chain_intact: boolean
+  signed: boolean
+  sealed: boolean
+  file_matches: boolean
+  evidence_matches: boolean
+  event_seq: number | null
+  event_hash: string | null
+}
+
+/** A one-time ticket for one photo. Live ones last 15 minutes, offline ones 24 hours. */
+export interface CaptureNonce {
+  nonce_id: string
+  listing_id: string
+  mode: 'live' | 'offline'
+  issued_at: string
+  expires_at: string
+}
+
+/** One GPS read from the phone */
+export interface GpsSample {
+  lat: number
+  lng: number
+  accuracy_m: number
+  /** Milliseconds since 1970 */
+  timestamp: number
+}
+
+/** Sent with a photo taken in SmartLand's camera */
+export interface PhotoCapture {
+  mode: 'live' | 'offline_nonce'
+  nonce_id: string
+  samples: GpsSample[]
+  captured_at: string
+}
+
 /** A public photo of the property */
 export interface ListingPhoto {
   id: string
   alt: string
   url: string
   proof?: MediaProof
+  /** Null for photos added before the checks existed */
+  verification?: PhotoVerification | null
 }
 
 /** A walkthrough video. The link expires after an hour, so reload the listing for a fresh one. */
@@ -570,18 +633,25 @@ export const listingsApi = {
     form.set('file', file)
     return upload<ListingDocument>(`${lid(id)}/documents`, form, onProgress)
   },
-  uploadPhoto: (id: string, file: File, alt: string, onProgress?: (fraction: number) => void, capture?: CaptureInfo) => {
+  /** Without `capture`, the photo counts as chosen from the gallery */
+  uploadPhoto: (id: string, file: File, alt: string, onProgress?: (fraction: number) => void, capture?: PhotoCapture) => {
     const form = new FormData()
     form.set('alt', alt)
     form.set('file', file)
+    form.set('capture_mode', capture?.mode ?? 'gallery')
     if (capture) {
-      form.set('capture_pass', capture.pass)
-      if (capture.lat !== undefined) form.set('lat', String(capture.lat))
-      if (capture.lon !== undefined) form.set('lon', String(capture.lon))
-      if (capture.accuracy !== undefined) form.set('accuracy', String(capture.accuracy))
+      form.set('nonce_id', capture.nonce_id)
+      form.set('gps_samples', JSON.stringify(capture.samples))
+      form.set('captured_at', capture.captured_at)
     }
     return upload<ListingPhoto>(`${lid(id)}/photos`, form, onProgress)
   },
+  /** A one-time ticket for one photo on your own listing */
+  captureNonce: (id: string, mode: 'live' | 'offline') =>
+    request<CaptureNonce>('/api/photos/capture-nonce', { method: 'POST', body: JSON.stringify({ listing_id: id, mode }) }),
+  /** Checks a photo against the listing's record */
+  photoSeal: (id: string, photoId: string, signal?: AbortSignal) =>
+    request<PhotoSeal>(`${lid(id)}/photos/${encodeURIComponent(photoId)}/verification`, {}, signal),
   /** A pass for SmartLand's camera on your own listing, good for 15 minutes */
   capturePass: (id: string) => request<{ pass: string; minutes: number }>(`${lid(id)}/capture`, { method: 'POST' }),
   /** Counts a visit. Visits by the listing's own team aren't counted. */

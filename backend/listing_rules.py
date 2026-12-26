@@ -6,7 +6,9 @@ the form and the server always agree on the fields.
 """
 
 import hashlib
+import hmac
 import json
+import os
 
 # Kinds of property people can post. `rent` listings are priced per month.
 # Each field: key, label, type (number | select | bool | text | date), and
@@ -259,11 +261,143 @@ def credibility(listing: dict, docs: list[dict]) -> dict:
     return {"score": score, "level": level, "items": items}
 
 
+# Photo Trust Score ----------------------------------------------------------------
+#
+# 0 to 100 for one photo, counting down from 100, from what photo_verify.py found. See
+# README.md, "GPS-verified photo anti-fraud engine". Every deduction is listed with the
+# photo, so a buyer sees exactly why a photo scored what it did.
+
+PHOTO_PENALTIES = {
+    "offline_nonce": 12,  # taken with a ticket fetched earlier, uploaded later
+    "reusable_pass": 12,  # SmartLand's older 15-minute camera pass, which isn't one-time
+    "gallery": 22,  # picked from the phone's gallery, no ticket
+    "exif_stripped": 20,
+    "exif_stale": 15,
+    "exif_edited": 30,
+    "pin_near": 12,  # 51 to 200 m from the pin
+    "pin_far": 30,  # beyond 200 m
+    "gps_inaccurate": 12,  # the phone was 50 m or more unsure
+    "gps_zero_jitter": 35,
+    "impossible_speed": 40,
+    "duplicate": 45,
+    "ai": 50,
+}
+PHOTO_FLAG_TEXT = {
+    "offline_nonce": "Taken with an offline ticket and uploaded later",
+    "reusable_pass": "Taken with SmartLand’s camera before one-time tickets",
+    "gallery": "Chosen from the phone’s gallery, not taken live",
+    "exif_stripped": "The file has no camera details, as when it’s forwarded on Messenger or Viber",
+    "exif_camera_only": "No camera details, which is normal for SmartLand’s camera. The live GPS reads stand in for them",
+    "exif_stale": "The camera says it was taken more than 180 days ago, or in the future",
+    "exif_edited": "Edited in an app",
+    "pin_near": "Taken 51 to 200 m from the lot pin",
+    "pin_far": "Taken more than 200 m from the lot pin",
+    "no_location": "Nothing shows where it was taken",
+    "gps_inaccurate": "The phone’s location was 50 m or more unsure",
+    "gps_zero_jitter": "Every GPS read was identical, which is what fake-GPS apps do",
+    "impossible_speed": "Faster than 120 km/h from the listing’s previous photo",
+    "duplicate": "Looks the same as a photo on another listing",
+    "ai": "Its file says it was made or changed with AI",
+    "taken_before_ticket": "The camera says it was taken before the ticket was issued",
+}
+TIER_A_MIN, TIER_B_MIN, TIER_B_MAX = 85, 55, 79
+# Findings that never let a photo pass silently, whatever the score
+HARD_FLAGS = {"duplicate", "gps_zero_jitter", "impossible_speed", "exif_edited", "pin_far", "no_location", "ai"}
+
+
+def _pin_bucket(meters: float | None) -> str | None:
+    if meters is None:
+        return None
+    return "clean" if meters <= 50 else "pin_near" if meters <= 200 else "pin_far"
+
+
+def photo_trust(c: dict) -> dict:
+    """Score and tier from the checks. `c` holds: capture_mode ("live", "offline_nonce", or
+    "gallery"), nonce_ok, reusable_pass, exif (photo_verify.exif_findings), live
+    (photo_verify.summarize_samples, or None), jitter, distance_m, speed_kmh, duplicate_ids,
+    and taken_before_ticket.
+
+    Returns {photo_trust_score, trust_tier ("A", "B", or "flagged"), flags: [{code, points, text}],
+    capture_mode (as it counted: "live", "offline_nonce", "reusable_pass", or "gallery")}.
+    The score is held inside its tier's band (A 85 to 100, B 55 to 79, flagged below 55), so the
+    number and the badge always agree."""
+    flags: list[dict] = []
+
+    def flag(code: str, points: int | None = None, text: str | None = None):
+        pts = PHOTO_PENALTIES.get(code, 0) if points is None else points
+        flags.append({"code": code, "points": -pts, "text": text or PHOTO_FLAG_TEXT[code]})
+
+    mode = c.get("capture_mode") if c.get("nonce_ok") else "gallery"
+    if c.get("taken_before_ticket"):
+        flag("taken_before_ticket", 0)
+        mode = "gallery"
+    if mode == "gallery" and c.get("reusable_pass"):
+        mode = "reusable_pass"
+    if mode != "live":
+        flag(mode)
+
+    exif, live = c.get("exif") or {}, c.get("live")
+    stripped = bool(exif.get("stripped"))
+    if stripped:
+        # SmartLand's camera makes the photo from the live picture, so it never has EXIF.
+        # The ticket and the live GPS reads prove more than EXIF would.
+        if mode in ("live", "offline_nonce") and live:
+            flag("exif_camera_only", 0)
+        else:
+            flag("exif_stripped")
+    if exif.get("edited"):
+        flag("exif_edited", text=f"Edited with {exif['edited']}")
+    if exif.get("stale") or exif.get("future"):
+        flag("exif_stale")
+    if exif.get("ai"):
+        flag("ai")
+
+    distance = c.get("distance_m")
+    bucket = _pin_bucket(distance)
+    if bucket is None:
+        flag("no_location", 0)
+    elif bucket != "clean":
+        flag(bucket)
+    if live and live["accuracy_m"] >= 50:
+        flag("gps_inaccurate")
+    if c.get("jitter") == "zero":
+        flag("gps_zero_jitter")
+    if (c.get("speed_kmh") or 0) > 120:
+        flag("impossible_speed")
+    if c.get("duplicate_ids"):
+        flag("duplicate")
+
+    raw = max(0, 100 + sum(f["points"] for f in flags))
+    codes = {f["code"] for f in flags}
+    # A stripped forward with no ticket proves nothing at all
+    hard = bool(codes & HARD_FLAGS) or (stripped and mode not in ("live", "offline_nonce"))
+    tier_a = (
+        mode == "live"
+        and live is not None
+        and live["accuracy_m"] < 50
+        and c.get("jitter") == "natural"
+        and distance is not None
+        and distance <= 50
+    )
+    if hard or raw < TIER_B_MIN:
+        tier, score = "flagged", min(raw, TIER_B_MIN - 1)
+    elif tier_a:
+        tier, score = "A", max(raw, TIER_A_MIN)
+    else:
+        tier, score = "B", min(max(raw, TIER_B_MIN), TIER_B_MAX)
+    return {"photo_trust_score": score, "trust_tier": tier, "flags": flags, "capture_mode": mode}
+
+
 # Fingerprint chain --------------------------------------------------------------
 #
 # Every change to a listing is an event. Each event's fingerprint covers its
 # own content and the previous event's fingerprint, so editing or removing any
 # past event breaks every fingerprint after it.
+#
+# With AUDIT_HMAC_SECRET set, each new event also gets a signature: an HMAC of its
+# fingerprint. Anyone can check the fingerprints; only the server can check the
+# signatures, which proves the server wrote the event. Without the secret, the plain
+# SHA-256 chain works on its own, and new events are unsigned.
 
 def canonical(payload: dict) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -277,10 +411,30 @@ def event_hash(prev_hash: str, seq: int, kind: str, payload: dict, created_at: s
 GENESIS = "0" * 64
 
 
-def verify_chain(events: list[dict]) -> bool:
+def evidence_digest(bundle: dict) -> str:
+    """SHA-256 of a photo's private Evidence Bundle. The digest goes into the listing's public
+    record, so the bundle (with the raw EXIF and GPS, which stay private) can't change unseen."""
+    return hashlib.sha256(canonical(bundle).encode()).hexdigest()
+
+
+def audit_secret() -> bytes | None:
+    secret = os.getenv("AUDIT_HMAC_SECRET")
+    return secret.encode() if secret else None
+
+
+def event_signature(fingerprint: str, secret: bytes | None = None) -> str | None:
+    secret = secret if secret is not None else audit_secret()
+    return hmac.new(secret, fingerprint.encode(), hashlib.sha256).hexdigest() if secret else None
+
+
+def verify_chain(events: list[dict], secret: bytes | None = None) -> bool:
+    """True when every fingerprint follows from GENESIS. With `secret`, every signed event's
+    signature must match too."""
     prev = GENESIS
     for e in events:
         if e["prev_hash"] != prev or event_hash(prev, e["seq"], e["kind"], e["payload"], e["created_at"]) != e["hash"]:
+            return False
+        if secret and e.get("sig") and not hmac.compare_digest(e["sig"], event_signature(e["hash"], secret)):
             return False
         prev = e["hash"]
     return True

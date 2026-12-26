@@ -420,7 +420,7 @@ export function ListingPage() {
 
       <div className="gutter mx-auto grid max-w-reading grid-cols-1 gap-lg py-xl md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
         <div className="flex flex-col gap-lg">
-          <PhotoGallery photos={l.photos} />
+          <PhotoGallery listingId={l.id} photos={l.photos} />
           <VideoList listing={l} onChange={(videos) => setListing({ id, data: { ...l, videos } })} />
           <MapView lat={l.lat} lon={l.lon} label={l.title} className="h-72 rounded-lg border border-hairline sm:h-80" />
           <dl>

@@ -36,8 +36,10 @@ The web app calls `/api/...` and the Vite dev server forwards it to the backend 
 | GET | `/api/listings/{id}/record` | No | Every change to a listing with its fingerprint, and whether the chain is intact |
 | POST | `/api/listings/{id}/documents` | Yes | Add a document to your listing (multipart: `type`, `file`) |
 | GET | `/api/listings/{id}/documents/{doc}/file` | Yes | The file, for the listing's owner and reviewers only |
-| POST | `/api/listings/{id}/photos` | Yes | Add a public photo to your listing (multipart: `alt`, `file`). JPG, PNG, or WebP, up to 8 MB, 8 per listing |
-| GET | `/api/listings/{id}/photos/{photo}` | No | A listing photo |
+| POST | `/api/photos/capture-nonce` | Yes | A one-time ticket for one photo on your listing (`listing_id`, `mode`: `live` for 15 minutes or `offline` for 24 hours) |
+| POST | `/api/listings/{id}/photos` | Yes | Add a public photo to your listing (multipart: `alt`, `file`, and from SmartLand's camera `nonce_id`, `capture_mode`, `gps_samples`, `captured_at`). JPG, PNG, or WebP, up to 8 MB, 8 per listing. Answers with the photo's trust tier and score |
+| GET | `/api/listings/{id}/photos/{photo}` | No | A listing photo, without its EXIF |
+| GET | `/api/listings/{id}/photos/{photo}/verification` | No | Whether the record is intact and the photo and its Evidence Bundle are still the ones sealed in it |
 | DELETE | `/api/listings/{id}/photos/{photo}` | Yes | Remove a photo from your listing |
 | GET | `/api/admin/documents?status=pending` | Reviewer | Documents waiting for review |
 | POST | `/api/admin/documents/{doc}/review` | Reviewer | Mark a document `verified` or `rejected`, with a note |
@@ -75,12 +77,85 @@ Without it, the Google button is hidden and email sign-in works as before.
 Sellers post listings from `/listings/new`. Each kind of property (farm lot, house for sale, house for rent, land for lease, commercial building or warehouse for sale, warehouse for lease, beach property, foreclosure) asks for its own fields, defined once in `backend/listing_rules.py` and served to the form by `GET /api/listings/schema`.
 
 - **Title rule.** Sale listings must come with the land title or proof of rights, or the seller ticks "I don't have a land title or proof of rights to show" (`title_status`: `attached` or `none`). Every listing has a `title_state`: `checked` (a reviewer checked it), `shown` (uploaded, not checked yet), `rejected`, or `none`. Cards and the listing page show it as a badge ("Title checked by SmartLand", "No title shown") next to who's selling, ahead of the credibility score.
-- **Photos.** Public photos with alt text, checked by their first bytes like documents, stored under `photos/` next to the documents. The first is the cover on listing cards. Title documents never go here.
+- **Photos.** Public photos with alt text, checked by their first bytes like documents, stored under `photos/` next to the documents. The first is the cover on listing cards. Title documents never go here. Every photo gets a Photo Trust Score and a Gold, Silver, or Flagged badge (see GPS-verified photo anti-fraud engine, below).
 - **Documents.** Sellers can attach a land title, proof of rights (CLOA or deed of sale), tax declaration, real property tax clearance, lot plan, or other papers: PDF, JPG, PNG, or WebP, up to 10 MB. The server checks the real file type from its first bytes. Files are saved in `UPLOAD_DIR` (default `backend/uploads/`) or a Cloud Storage bucket (see Keep data between deploys), named by their SHA-256, and only the seller and reviewers can open them. Buyers see each document's kind, review status, and fingerprint.
 - **Reviews.** People whose emails are in `ADMIN_EMAILS` (comma-separated) review documents at `/reviews`. They check each one with the office that issued it (Registry of Deeds, assessor, treasurer, DAR, DENR) and mark it checked or rejected.
 - **Credibility score** (0 to 100). Proof of ownership is worth 40 once checked (15 while only uploaded), the tax declaration and tax clearance 15 each, the lot plan 10, an exact pin with area 10, and an identified seller 10. Rejected documents count for nothing. It shows how much of a listing has documents behind it. It isn't a guarantee.
 - **Fingerprints.** A buyer can choose a file the seller sent them on the listing page. The browser works out its SHA-256 and compares it with the uploaded documents, without uploading the file.
-- **Record.** Every change to a listing (listed, price changed, document added, document reviewed, sold) is saved as an event whose SHA-256 covers the event before it. `GET /api/listings/{id}/record` returns the events and whether the chain is intact, and the listing page shows the price history. Editing any past event breaks the chain. The chain lives in SmartLand's own database, so it proves changes to anyone who saved an earlier fingerprint; publishing fingerprints somewhere public (for example with OpenTimestamps) would make it independent of SmartLand.
+- **Record.** Every change to a listing (listed, price changed, document added, document reviewed, sold) is saved as an event whose SHA-256 covers the event before it. `GET /api/listings/{id}/record` returns the events and whether the chain is intact, and the listing page shows the price history. Editing any past event breaks the chain. The chain lives in SmartLand's own database, so it proves changes to anyone who saved an earlier fingerprint; publishing fingerprints somewhere public (for example with OpenTimestamps) would make it independent of SmartLand. With `AUDIT_HMAC_SECRET` set, each new event is also signed with an HMAC of its fingerprint, so a forged event can't pass the server's check even if its hash is recomputed. Without the secret, the plain SHA-256 chain works on its own.
+
+### GPS-verified photo anti-fraud engine
+
+Land buyers and OFW investors hesitate when they cannot tell whether a listing photo is real, current, or recycled from another post. SmartLand solves this with deterministic, auditable photo verification: it pairs live mobile capture and GPS anti-spoofing with camera metadata inspection, 64-bit visual duplicate detection, and a tamper-evident audit chain, giving every listing a transparent 0 to 100 Photo Trust Score and Gold or Silver badge that still works in weak-signal rural areas.
+
+```text
+[1. MOBILE CAPTURE]             [2. FILE & EXIF CHECK]          [3. VISUAL FINGERPRINT]
+frontend/src/                   backend/main.py                 backend/photo_verify.py
++---------------------------+   +---------------------------+   +---------------------------+
+| Request one-time nonce    |   | Read Pillow/exifread EXIF |   | Compute SHA-256 (exact)   |
+| capture="environment"     |-->| GPS, DateTime, Make/Model |-->| Compute 64-bit dHash      |
+| watchPosition() 3-5 reads |   | Flag Photoshop/Canva/old  |   | Compare cross-listing     |
+| Check <50m acc & jitter   |   | Haversine vs. lot pin     |   | Hamming <= 6 = DUPLICATE  |
+| (Live OR Offline Nonce)   |   | Strip EXIF on public copy |   |                           |
++---------------------------+   +---------------------------+   +---------------------------+
+                                                                              |
+                                                                              v
+[5. MOBILE END VERIFICATION]    [4. SEAL EVIDENCE BUNDLE]
+frontend/src/                   backend/listing_rules.py
++---------------------------+   +-----------------------------------------------------------+
+| Show Gold / Silver badge  |<--| Compute 0-100 Photo Trust Score & Tier A / Tier B verdict |
+| "How Verified" breakdown  |   | Feed sha256, dhash, exif_gps, live_gps, accuracy_m,       |
+| Live chain-valid indicator|   | distance_to_pin_m, nonce_id, captured_at -> canonical()   |
+| Transparent rural notices |   | Seal via event_hash() + verify_chain() from GENESIS       |
++---------------------------+   +-----------------------------------------------------------+
+```
+
+```text
+Photo Uploaded
+ ├── Live camera + unused server nonce + accuracy < 50m + natural jitter + unique dHash + pin <= 50m
+ │     ==> TIER A: Live Site-Verified (Gold Badge, score 85 to 100)
+ ├── Pre-fetched offline nonce uploaded back in town OR untouched gallery original with matching EXIF GPS
+ │     ==> TIER B: Offline / Gallery Verified (Silver Badge, score 55 to 79)
+ └── Stripped EXIF (Messenger/Viber) + no nonce, edited tag, pin > 200m, mock GPS, OR duplicate dHash <= 6
+       ==> FLAGGED: Manual Review / Lower-Trust Disclosure (score < 55; never silently trusted)
+```
+
+#### How we verify property photos
+
+1. **Capture proof.** SmartLand gives the seller's phone a one-time server ticket and checks the live GPS: accurate to under 50 m, with the small natural movement real phones show, which fake-GPS apps don't. Where there's no signal, the seller fetches offline tickets in town, shoots at the lot, and uploads back in town for the Silver badge.
+2. **File and camera inspection.** We read the hidden camera details (EXIF) in the file to catch Photoshop and Canva edits, old photos, stripped Messenger forwards, and photos taken far from the lot. Buyers get a copy with those details removed, so the seller's phone and home location stay private.
+3. **Visual fingerprint.** Each photo gets a 64-bit visual fingerprint (dHash) next to its exact SHA-256. A cropped, resized, or Messenger-recompressed copy of a photo on another listing still matches (6 bits or fewer apart), which catches recycled scam photos.
+4. **Tamper-evident seal and mobile verification.** Every proof field is locked into the listing's linked hash chain (`listing_rules.py`). Buyers see a Gold or Silver badge on their phone, and "How this photo was verified" opens the full breakdown and checks the seal live.
+
+#### Photo Trust Score
+
+Every photo starts at 100:
+
+| Check | Clean condition | Penalty or flag |
+| :--- | :--- | :--- |
+| Capture mode | Live camera + valid nonce | Offline nonce `-12`, Gallery `-22` |
+| EXIF metadata | Intact original camera EXIF | Stripped `-20`, Stale `-15`, Edited `-30` |
+| Pin distance | `<= 50 m` from claimed lot | `51 to 200 m` `-12`, `> 200 m` `-30` |
+| GPS accuracy | `< 50 m` radius | `>= 50 m` `-12` |
+| Spoof signals | Natural 1 to 4 m jitter | Zero-jitter `-35`, Impossible speed `-40` |
+| Visual dedupe | Unique (`Hamming > 6`) | Cross-listing match `<= 6` (`-45`) |
+
+How the rules apply in practice:
+
+- **Score bands follow the tier.** Gold is held between 85 and 100, Silver between 55 and 79, and Flagged below 55, so the number never disagrees with the badge. An offline ticket alone scores 88 before banding, and shows as Silver 79.
+- **SmartLand's own camera has no EXIF.** It makes the photo from the live camera picture, so the file never has camera details. For a photo with a ticket and live GPS reads, missing EXIF costs nothing: the ticket and the GPS prove more than EXIF would. It costs 20 points only for photos with no ticket.
+- **Ticket rules.** Each ticket works once, only for its listing and the person it was issued to. A reused ticket gets HTTP 409, an expired one 410, and someone else's 422. A ticket is spent only after the file is known to be a real photo. The ticket's own mode decides the capture mode, so a live ticket can't count as offline, or the reverse. A photo whose camera time is more than 10 minutes before its ticket counts as a gallery photo.
+- **GPS reads.** The camera page collects up to 5 reads over the last 8 seconds with `watchPosition()`. Every read within 0.2 m of the others counts as zero jitter (mock GPS). Speed is measured from the listing's last located photo, ignoring movement inside both photos' GPS error. Gallery photos are placed by their EXIF GPS, never by where the phone is at upload.
+- **Also flagged:** files labeled as AI-made (`media_check.py`, `-50`) and photos with nothing to show where they were taken.
+- **Never HTTP 500.** A file that can't be decoded gets a 422 with a plain reason, and malformed GPS reads or times are ignored.
+
+#### Evidence Bundle and privacy
+
+The checks build a private Evidence Bundle for each photo: the original's SHA-256, the public copy's SHA-256, the dHash, the EXIF summary and EXIF GPS, the live GPS reads, accuracy, distance to the pin, the ticket, capture time, tier, score, flags, and any duplicate listing ids. It's kept in the `photos` table. The listing's public record gets the photo's `sha256`, `public_sha256`, `dhash`, `nonce_id`, `capture_mode`, `captured_at`, `accuracy_m`, `distance_to_pin_m`, `trust_tier`, `photo_trust_score`, `flags`, and `evidence_sha256`, the SHA-256 of the whole bundle. So the raw GPS and EXIF stay private, while changing any of them breaks the seal. `GET /api/listings/{id}/photos/{photo}/verification` re-checks the chain from `GENESIS` (and the HMAC signatures when `AUDIT_HMAC_SECRET` is set), the file's SHA-256, and the bundle's digest.
+
+The original upload is kept privately under `photos/` as evidence. Buyers only get the public copy: turned upright, re-saved without EXIF, XMP, or text chunks, with its color profile kept. Photos added before this existed have their EXIF taken out when they're served.
+
+Everything runs on Pillow, with no OpenCV and no paid service. The tests are in `backend/tests/test_photo_verify.py`.
 
 ## Run it
 
