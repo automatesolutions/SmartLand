@@ -99,7 +99,8 @@ def test_clean_gallery_original_with_matching_gps_is_silver(client, seller, list
     data = photos.jpeg(seed=20, make="Apple", model="iPhone 15", taken_at=RECENT, gps=(LAT + 2 * STEP, LON))
     v = upload(client, listing, seller, data).json()["verification"]
     assert (v["tier"], v["exif_status"], v["camera"]) == ("B", "intact", "Apple iPhone 15")
-    assert v["score"] == 100 - 22 and v["distance_to_pin_m"] <= 50
+    # 100 - 12 for the gallery is 88, but Silver tops out at 79
+    assert v["score"] == 79 and v["distance_to_pin_m"] <= 50
     assert flags({"verification": v}) == {"gallery"}
 
 
@@ -112,7 +113,7 @@ def test_stripped_messenger_forward_is_flagged_not_trusted(client, seller, listi
     v = res.json()["verification"]
     assert v["tier"] == "flagged" and v["score"] < 55 and v["exif_status"] == "stripped"
     assert {"gallery", "exif_stripped", "no_location"} <= flags(res.json())
-    assert next(f for f in v["flags"] if f["code"] == "exif_stripped")["points"] == -20
+    assert next(f for f in v["flags"] if f["code"] == "exif_stripped")["points"] == -4
 
 
 @pytest.mark.parametrize("software, app", [("Adobe Photoshop 25.0 (Windows)", "Photoshop"), ("Canva", "Canva"), ("GIMP 2.10", "GIMP"), ("Snapseed 2.0", "Snapseed"), ("Adobe Lightroom", "Lightroom")])
@@ -120,19 +121,19 @@ def test_editing_apps_are_flagged(client, seller, listing, software, app):
     data = photos.jpeg(seed=30, make="Canon", taken_at=RECENT, gps=(LAT, LON), software=software)
     v = upload(client, listing, seller, data).json()["verification"]
     edited = next(f for f in v["flags"] if f["code"] == "exif_edited")
-    assert (v["tier"], v["exif_status"], edited["points"]) == ("flagged", "edited", -30)
+    assert (v["tier"], v["exif_status"], edited["points"]) == ("flagged", "edited", -10)
     assert app in edited["text"]
 
 
 def test_stale_and_future_camera_times_lose_points(client, seller, listing):
     old = upload(client, listing, seller, photos.jpeg(seed=31, make="Apple", taken_at=OLD, gps=(LAT, LON))).json()["verification"]
-    assert "exif_stale" in flags({"verification": old}) and old["score"] == 100 - 22 - 15
+    assert next(f for f in old["flags"] if f["code"] == "exif_stale")["points"] == -6 and old["score"] == 79
     future = (datetime.now() + timedelta(days=30)).strftime("%Y:%m:%d %H:%M:%S")
     later = upload(client, listing, seller, photos.jpeg(seed=32, make="Apple", taken_at=future, gps=(LAT, LON))).json()["verification"]
     assert "exif_stale" in flags({"verification": later})
 
 
-@pytest.mark.parametrize("north_m, bucket, points", [(30, None, 0), (120, "pin_near", -12), (500, "pin_far", -30)])
+@pytest.mark.parametrize("north_m, bucket, points", [(30, None, 0), (120, "pin_near", -14), (500, "pin_far", -28)])
 def test_distance_to_pin_buckets(client, seller, listing, north_m, bucket, points):
     lat = LAT + north_m / 111_195
     p = live_photo(client, listing, seller, photos.jpeg(seed=40 + north_m), lat=lat).json()
@@ -142,7 +143,8 @@ def test_distance_to_pin_buckets(client, seller, listing, north_m, bucket, point
         assert v["tier"] == "A"
     else:
         assert next(f for f in v["flags"] if f["code"] == bucket)["points"] == points
-        assert v["tier"] == ("B" if bucket == "pin_near" else "flagged")
+        # 100 - 14 is still Gold; beyond 200 m never is
+        assert v["tier"] == ("A" if bucket == "pin_near" else "flagged")
 
 
 def test_haversine():
@@ -156,20 +158,22 @@ def test_haversine():
 def test_identical_gps_reads_flag_mock_gps(client, seller, listing):
     v = live_photo(client, listing, seller, photos.jpeg(seed=50), wander=False).json()["verification"]
     mock = next(f for f in v["flags"] if f["code"] == "gps_zero_jitter")
-    assert mock["points"] == -35 and v["tier"] == "flagged"
+    assert mock["points"] == -22 and v["tier"] == "flagged"
 
 
-def test_inaccurate_gps_loses_gold(client, seller, listing):
-    v = live_photo(client, listing, seller, photos.jpeg(seed=51), accuracy=65.0).json()["verification"]
-    assert next(f for f in v["flags"] if f["code"] == "gps_inaccurate")["points"] == -12
-    assert v["tier"] == "B"
+@pytest.mark.parametrize("accuracy, code, points, tier", [(69.0, "fair_accuracy", -8, "A"), (120.0, "weak_accuracy", -18, "B")])
+def test_two_accuracy_bands(client, seller, listing, accuracy, code, points, tier):
+    # 50 to 99 m costs a little and can still be Gold; 100 m or more can't be
+    v = live_photo(client, listing, seller, photos.jpeg(seed=51 + int(accuracy)), accuracy=accuracy).json()["verification"]
+    assert next(f for f in v["flags"] if f["code"] == code)["points"] == points
+    assert v["tier"] == tier
 
 
 def test_impossible_travel_between_photos(client, seller, listing):
     assert live_photo(client, listing, seller, photos.jpeg(seed=52)).json()["verification"]["tier"] == "A"
     # 50 km away a few seconds later
     v = live_photo(client, listing, seller, photos.jpeg(seed=53), lat=LAT + 0.45).json()["verification"]
-    assert next(f for f in v["flags"] if f["code"] == "impossible_speed")["points"] == -40
+    assert next(f for f in v["flags"] if f["code"] == "impossible_speed")["points"] == -25
     assert v["tier"] == "flagged"
 
 
@@ -379,7 +383,10 @@ def test_score_bands_always_match_the_tier():
     assert listing_rules.photo_trust(clean)["trust_tier"] == "A"
     # Stale camera time on a live photo: still Gold, never under 85
     gold = listing_rules.photo_trust({**clean, "exif": {"stale": True}})
-    assert gold["trust_tier"] == "A" and gold["photo_trust_score"] == 85
+    assert gold["trust_tier"] == "A" and gold["photo_trust_score"] == 94
+    # Gold-eligible flags that add up below 85 drop to Silver, held at 79
+    near = listing_rules.photo_trust({**clean, "distance_m": 120, "live": {"accuracy_m": 60}})
+    assert near["trust_tier"] == "B" and near["photo_trust_score"] == 78
     # An offline ticket alone is 88 before banding, but Silver tops out at 79
     assert listing_rules.photo_trust({**clean, "capture_mode": "offline_nonce"})["photo_trust_score"] == 79
     # A duplicate can never pass, even when everything else is clean
@@ -387,3 +394,85 @@ def test_score_bands_always_match_the_tier():
     assert dup["trust_tier"] == "flagged" and dup["photo_trust_score"] <= 54
     # No ticket means gallery, whatever the phone says
     assert listing_rules.photo_trust({**clean, "nonce_ok": False})["capture_mode"] == "gallery"
+
+
+# Location-first scoring, subscores, and the camera's live preview --------------------
+
+CLEAN = {"capture_mode": "live", "nonce_ok": True, "exif": {"stripped": True}, "live": {"accuracy_m": 10, "spread_m": 1.5, "samples": 4},
+         "jitter": "natural", "distance_m": 10}
+
+
+def codes(t: dict) -> set[str]:
+    return {f["code"] for f in t["flags"]}
+
+
+def test_live_capture_without_exif_is_gold_with_full_subscores():
+    t = listing_rules.photo_trust(CLEAN)
+    assert (t["trust_tier"], t["photo_trust_score"], t["location_score"], t["integrity_score"]) == ("A", 100, 100, 100)
+    assert codes(t) == {"exif_camera_only"}
+
+
+def test_gallery_photo_with_no_location_is_flagged():
+    t = listing_rules.photo_trust({"capture_mode": "gallery", "exif": {"stripped": True}, "live": None, "distance_m": None})
+    assert t["trust_tier"] == "flagged" and t["photo_trust_score"] == 100 - 12 - 4 - 50
+    assert {"gallery", "exif_stripped", "no_location"} <= codes(t)
+    assert (t["location_score"], t["integrity_score"]) == (50, 84)
+
+
+def test_ticket_without_a_gps_fix_cant_be_gold():
+    t = listing_rules.photo_trust({**CLEAN, "live": None, "jitter": "unknown", "distance_m": None})
+    assert {"missing_live_gps", "no_location"} <= codes(t) and t["trust_tier"] == "flagged"
+    # With the camera's own GPS it isn't "no location", but still not Gold
+    t = listing_rules.photo_trust({**CLEAN, "live": None, "jitter": "unknown", "exif_gps": True})
+    assert codes(t) >= {"missing_live_gps"} and "no_location" not in codes(t) and t["trust_tier"] == "B"
+
+
+def test_few_gps_reads_cost_points():
+    t = listing_rules.photo_trust({**CLEAN, "live": {**CLEAN["live"], "samples": 2}, "jitter": "unknown"})
+    assert next(f for f in t["flags"] if f["code"] == "few_samples")["points"] == -10 and t["photo_trust_score"] == 90
+
+
+@pytest.mark.parametrize("apart, code, tier", [(120, "gps_mismatch_near", "A"), (500, "gps_mismatch_far", "B")])
+def test_without_a_pin_live_and_exif_gps_must_agree(apart, code, tier):
+    t = listing_rules.photo_trust({**CLEAN, "distance_m": None, "mismatch_m": apart, "exif_gps": True})
+    assert code in codes(t) and t["trust_tier"] == tier
+
+
+def test_split_scores():
+    found = [{"code": "pin_near", "points": -14, "text": ""}, {"code": "fair_accuracy", "points": -8, "text": ""},
+             {"code": "gallery", "points": -12, "text": ""}, {"code": "exif_camera_only", "points": 0, "text": ""}]
+    assert listing_rules.split_scores(found) == {"location_score": 78, "integrity_score": 88}
+    assert listing_rules.split_scores([{"code": "duplicate", "points": -45, "text": ""}, {"code": "ai", "points": -50, "text": ""},
+                                       {"code": "exif_edited", "points": -10, "text": ""}])["integrity_score"] == 0
+
+
+@pytest.mark.parametrize("north_m, accuracy, n, wander", [(10, 12.0, 4, True), (120, 69.0, 4, True), (30, 135.0, 5, True), (10, 12.0, 2, True), (10, 12.0, 4, False)])
+def test_live_preview_matches_the_sealed_score(client, seller, listing, north_m, accuracy, n, wander):
+    lat = LAT + north_m / 111_195
+    gps = reads(lat=lat, n=n, accuracy=accuracy, wander=wander)
+    photo = upload(client, listing, seller, photos.jpeg(seed=int(north_m + accuracy + n) * (2 if wander else 3)),
+                   nonce_id=nonce(client, listing, seller)["nonce_id"], capture_mode="live", gps_samples=gps).json()
+    v = photo["verification"]
+    summary = photo_verify.summarize_samples(photo_verify.parse_samples(gps))
+    preview = listing_rules.preview_live_score(True, summary["samples"], summary["accuracy_m"], v["distance_to_pin_m"], summary["spread_m"])
+    assert (preview["score"], preview["trust_tier"], preview["location_score"], preview["integrity_score"]) == (
+        v["score"], v["tier"], v["location_score"], v["integrity_score"])
+
+
+def test_live_preview_before_a_gps_fix():
+    p = listing_rules.preview_live_score(False, 0, None, None, None)
+    assert p["trust_tier"] == "flagged" and "missing_live_gps" in codes(p)
+    assert listing_rules.preview_live_score(True, 4, 20, 10, 1.5, mode="offline_nonce")["trust_tier"] == "B"
+
+
+def test_subscores_are_sealed_and_shown(client, seller, listing):
+    photo = live_photo(client, listing, seller, photos.jpeg(seed=110), accuracy=69.0).json()
+    v = photo["verification"]
+    assert (v["location_score"], v["integrity_score"]) == (92, 100)
+    check = client.get(f"{photo['url']}/verification").json()
+    assert (check["location_score"], check["integrity_score"], check["score"], check["tier"]) == (92, 100, v["score"], "A")
+    with db.transaction() as c:
+        bundle = json.loads(c.execute("SELECT evidence FROM photos WHERE id = ?", (photo["id"],)).fetchone()["evidence"])
+    assert (bundle["location_score"], bundle["integrity_score"]) == (92, 100) and check["evidence_matches"]
+    # Still no raw GPS in what buyers get
+    assert str(round(LAT, 4)) not in json.dumps(check) + json.dumps(v)

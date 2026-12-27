@@ -652,6 +652,7 @@ def _photo_verification(photo: dict) -> dict | None:
     return {
         "tier": e["trust_tier"],
         "score": e["photo_trust_score"],
+        **_subscores(e),
         "flags": e["flags"],
         "capture_mode": e["capture_mode"],
         "captured_at": e.get("captured_at"),
@@ -661,6 +662,14 @@ def _photo_verification(photo: dict) -> dict | None:
         "camera": " ".join(v for v in ((e.get("exif") or {}).get("make"), (e.get("exif") or {}).get("model")) if v) or None,
         "duplicate": bool(e.get("duplicate_listing_ids")),
     }
+
+
+def _subscores(evidence: dict) -> dict:
+    """location_score and integrity_score as sealed, or worked out from the flags for photos
+    sealed before the subscores existed"""
+    if "location_score" in evidence and "integrity_score" in evidence:
+        return {k: evidence[k] for k in ("location_score", "integrity_score")}
+    return listing_rules.split_scores(evidence.get("flags") or [])
 
 
 def _org_view(org: dict | None) -> dict | None:
@@ -986,7 +995,10 @@ def _check_photo(data: bytes, mime: str, listing: dict, user_id: str, nonce: dic
     taken_before_ticket = bool(nonce_ok and exif_time and exif_time < datetime.fromisoformat(nonce["issued_at"]) - timedelta(minutes=10))
 
     where = {"lat": live["lat"], "lng": live["lng"]} if live else ({"lat": exif["gps"]["lat"], "lng": exif["gps"]["lon"]} if exif.get("gps") else None)
-    distance = photo_verify.distance_m(where["lat"], where["lng"], listing["lat"], listing["lon"]) if where else None
+    has_pin = listing.get("lat") is not None and listing.get("lon") is not None
+    distance = photo_verify.distance_m(where["lat"], where["lng"], listing["lat"], listing["lon"]) if where and has_pin else None
+    # With no pin, the phone's GPS and the camera's GPS have to agree with each other
+    mismatch = photo_verify.distance_m(live["lat"], live["lng"], exif["gps"]["lat"], exif["gps"]["lon"]) if live and exif.get("gps") else None
     current = {**where, "accuracy_m": live["accuracy_m"] if live else 0, "captured_at": captured.isoformat()} if where and captured else None
     speed = photo_verify.speed_kmh(store.last_photo_position(listing["id"]), current)
     dupes = photo_verify.duplicates(fingerprint, store.other_fingerprints(listing["id"]))
@@ -994,7 +1006,8 @@ def _check_photo(data: bytes, mime: str, listing: dict, user_id: str, nonce: dic
 
     trust = listing_rules.photo_trust({
         "capture_mode": mode, "nonce_ok": nonce_ok, "reusable_pass": reusable_pass, "exif": findings, "live": live,
-        "jitter": jitter, "distance_m": distance, "speed_kmh": speed, "duplicate_ids": dupes, "taken_before_ticket": taken_before_ticket,
+        "exif_gps": bool(exif.get("gps")), "jitter": jitter, "distance_m": distance, "mismatch_m": mismatch, "speed_kmh": speed,
+        "duplicate_ids": dupes, "taken_before_ticket": taken_before_ticket,
     })
     evidence = {
         "sha256": hashlib.sha256(data).hexdigest(),
@@ -1009,7 +1022,8 @@ def _check_photo(data: bytes, mime: str, listing: dict, user_id: str, nonce: dic
         "gps_samples": samples if live else [],
         "accuracy_m": live["accuracy_m"] if live else None,
         "distance_to_pin_m": round(distance, 1) if distance is not None else None,
-        "pin": {"lat": listing["lat"], "lon": listing["lon"]},
+        "pin": {"lat": listing["lat"], "lon": listing["lon"]} if has_pin else None,
+        "gps_mismatch_m": round(mismatch, 1) if mismatch is not None else None,
         "nonce_id": nonce["id"] if nonce else None,
         "nonce_mode": nonce["mode"] if nonce else None,
         "capture_mode": trust["capture_mode"],
@@ -1018,7 +1032,7 @@ def _check_photo(data: bytes, mime: str, listing: dict, user_id: str, nonce: dic
         "jitter": jitter,
         "speed_kmh": speed,
         "duplicate_listing_ids": dupes,
-        **{k: trust[k] for k in ("trust_tier", "photo_trust_score", "flags")},
+        **{k: trust[k] for k in ("trust_tier", "photo_trust_score", "flags", "location_score", "integrity_score")},
     }
     return public, evidence
 
@@ -1113,6 +1127,9 @@ async def photo_verification(listing_id: str, photo_id: str):
     sealed = next((e for e in events if e["kind"] == "photo" and e["payload"].get("id") == photo_id), None)
     evidence = json.loads(photo["evidence"]) if photo.get("evidence") else None
     return {
+        "tier": evidence["trust_tier"] if evidence else None,
+        "score": evidence["photo_trust_score"] if evidence else None,
+        **(_subscores(evidence) if evidence else {"location_score": None, "integrity_score": None}),
         "chain_intact": listing_rules.verify_chain(events, listing_rules.audit_secret()),
         "signed": bool(sealed and sealed.get("sig")),
         "sealed": sealed is not None,

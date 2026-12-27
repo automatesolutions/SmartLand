@@ -1,14 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
 import { BadgeCheck, Camera, CloudOff, MapPin, SwitchCamera, X } from 'lucide-react'
 import { watchGps, type GpsLock } from '../lib/capture'
+import { previewLiveTrust, summarizeReads, type Tier } from '../lib/trust'
 
 const LONG_SIDE = 1920
+const TIER_NAME: Record<Tier, string> = { A: 'Gold', B: 'Silver', flagged: 'Flagged' }
+const TIER_DOT: Record<Tier, string> = { A: 'bg-positive-on-tile', B: 'bg-on-tile', flagged: 'bg-caution-on-tile' }
 
 /** SmartLand's own photo camera: full screen, live from the phone's camera, never the gallery.
  * The photo is made from the live picture, so it can't be a file edited somewhere else. While it's
  * open it reads the phone's GPS, and each photo goes out with the last few reads. `offline`: the
- * photo stays on the phone and is uploaded later, for lots with no signal. */
-export function SmartCamera({ offline, onShot, onClose }: { offline: boolean; onShot: (file: File, lock: GpsLock) => void; onClose: () => void }) {
+ * photo stays on the phone and is uploaded later, for lots with no signal. `pin`: the listing's pin,
+ * for the live Trust Preview of what the next photo would score. */
+export function SmartCamera({
+  offline,
+  pin,
+  onShot,
+  onClose,
+}: {
+  offline: boolean
+  pin: { lat: number; lon: number } | null
+  onShot: (file: File, lock: GpsLock) => void
+  onClose: () => void
+}) {
   const video = useRef<HTMLVideoElement>(null)
   const [facing, setFacing] = useState<'environment' | 'user'>('environment')
   const [problem, setProblem] = useState<string | null>(null)
@@ -52,6 +66,7 @@ export function SmartCamera({ offline, onShot, onClose }: { offline: boolean; on
     )
   }
 
+  const preview = previewLiveTrust(summarizeReads(lock.samples, pin, offline ? 'offline_nonce' : 'live'))
   const gps = lock.accuracy === null ? (lock.problem ?? 'Finding your location') : `Accuracy: ${Math.round(lock.accuracy)} m · ${lock.ready ? 'Ready' : 'Hold still'}`
   return (
     <div role="dialog" aria-modal="true" aria-label="SmartLand camera" className="fixed inset-0 z-50 flex flex-col bg-black text-on-tile">
@@ -76,12 +91,25 @@ export function SmartCamera({ offline, onShot, onClose }: { offline: boolean; on
         ) : (
           <video ref={video} autoPlay playsInline muted onLoadedMetadata={() => setReady(true)} className="absolute inset-0 size-full object-contain" />
         )}
+        {!problem && (
+          <div aria-live="polite" className="absolute left-md top-sm flex max-w-[calc(100%-2rem)] flex-col gap-xxs rounded-md bg-black/75 px-sm py-xs text-caption">
+            <p className="inline-flex items-center gap-xs font-semibold">
+              <span className={`inline-block size-2 shrink-0 rounded-pill ${TIER_DOT[preview.projectedTier]}`} aria-hidden />
+              <span className="tabular-nums">Trust Preview {preview.score}</span>
+              <span>· {TIER_NAME[preview.projectedTier]}</span>
+            </p>
+            <p className="tabular-nums text-on-tile-secondary">
+              Location {preview.locationScore} · Integrity {preview.integrityScore}
+            </p>
+            <p>{preview.hint}</p>
+          </div>
+        )}
       </div>
       {!problem && (
         <p className="px-md pt-xs text-center text-caption text-on-tile-secondary">
           {offline
             ? 'Photos stay on this phone with their GPS reads. Upload them when you have signal again.'
-            : lock.ready
+            : preview.projectedTier === 'A'
               ? 'Ready. Photos taken now can earn the Gold badge.'
               : 'Hold the phone still for a few seconds so GPS can lock on.'}
         </p>

@@ -10,6 +10,8 @@ import hmac
 import json
 import os
 
+from photo_verify import MIN_SAMPLES, ZERO_JITTER_M
+
 # Kinds of property people can post. `rent` listings are priced per month.
 # Each field: key, label, type (number | select | bool | text | date), and
 # optional unit, options, required, min, max, hint.
@@ -267,21 +269,40 @@ def credibility(listing: dict, docs: list[dict]) -> dict:
 # README.md, "GPS-verified photo anti-fraud engine". Every deduction is listed with the
 # photo, so a buyer sees exactly why a photo scored what it did.
 
+#
+# Location first: where the photo was taken weighs the most. Missing EXIF costs little,
+# since SmartLand's camera never writes it and Messenger strips it; the location checks
+# catch a forward anyway.
+
 PHOTO_PENALTIES = {
+    # Location
+    "no_location": 50,  # no live GPS and no EXIF GPS
+    "missing_live_gps": 35,  # taken with a ticket, but the phone had no GPS fix
+    "few_samples": 10,  # fewer than 3 GPS reads
+    "pin_far": 28,  # beyond 200 m from the pin
+    "pin_near": 14,  # 51 to 200 m from the pin
+    "gps_mismatch_far": 28,  # no pin: live GPS and EXIF GPS more than 200 m apart
+    "gps_mismatch_near": 14,  # no pin: 51 to 200 m apart
+    "weak_accuracy": 18,  # the phone was 100 m or more unsure
+    "fair_accuracy": 8,  # 50 to 99 m unsure; still Gold-eligible
+    "gps_zero_jitter": 22,
+    "impossible_speed": 25,
+    # Integrity and provenance
+    "exif_stripped": 4,  # gallery photos only
+    "exif_stale": 6,
+    "exif_edited": 10,
     "offline_nonce": 12,  # taken with a ticket fetched earlier, uploaded later
     "reusable_pass": 12,  # SmartLand's older 15-minute camera pass, which isn't one-time
-    "gallery": 22,  # picked from the phone's gallery, no ticket
-    "exif_stripped": 20,
-    "exif_stale": 15,
-    "exif_edited": 30,
-    "pin_near": 12,  # 51 to 200 m from the pin
-    "pin_far": 30,  # beyond 200 m
-    "gps_inaccurate": 12,  # the phone was 50 m or more unsure
-    "gps_zero_jitter": 35,
-    "impossible_speed": 40,
+    "gallery": 12,  # picked from the phone's gallery, no ticket
     "duplicate": 45,
     "ai": 50,
 }
+LOCATION_FLAGS = {
+    "no_location", "missing_live_gps", "few_samples", "pin_far", "pin_near", "gps_mismatch_far", "gps_mismatch_near",
+    "weak_accuracy", "fair_accuracy", "gps_zero_jitter", "impossible_speed",
+    "gps_inaccurate",  # photos scored before the two accuracy bands
+}
+INTEGRITY_FLAGS = {"exif_stripped", "exif_stale", "exif_edited", "offline_nonce", "reusable_pass", "gallery", "duplicate", "ai"}
 PHOTO_FLAG_TEXT = {
     "offline_nonce": "Taken with an offline ticket and uploaded later",
     "reusable_pass": "Taken with SmartLand’s camera before one-time tickets",
@@ -292,7 +313,13 @@ PHOTO_FLAG_TEXT = {
     "exif_edited": "Edited in an app",
     "pin_near": "Taken 51 to 200 m from the lot pin",
     "pin_far": "Taken more than 200 m from the lot pin",
+    "gps_mismatch_near": "The phone’s GPS and the camera’s GPS are 51 to 200 m apart",
+    "gps_mismatch_far": "The phone’s GPS and the camera’s GPS are more than 200 m apart",
     "no_location": "Nothing shows where it was taken",
+    "missing_live_gps": "Taken with SmartLand’s camera, but the phone had no GPS fix",
+    "few_samples": "Fewer than 3 GPS reads, too few to check for fake GPS",
+    "weak_accuracy": "The phone’s location was 100 m or more unsure",
+    "fair_accuracy": "The phone’s location was 50 to 99 m unsure",
     "gps_inaccurate": "The phone’s location was 50 m or more unsure",
     "gps_zero_jitter": "Every GPS read was identical, which is what fake-GPS apps do",
     "impossible_speed": "Faster than 120 km/h from the listing’s previous photo",
@@ -303,22 +330,27 @@ PHOTO_FLAG_TEXT = {
 TIER_A_MIN, TIER_B_MIN, TIER_B_MAX = 85, 55, 79
 # Findings that never let a photo pass silently, whatever the score
 HARD_FLAGS = {"duplicate", "gps_zero_jitter", "impossible_speed", "exif_edited", "pin_far", "no_location", "ai"}
+# Findings that keep a photo out of Gold, whatever the score
+GOLD_BLOCKERS = HARD_FLAGS | {"missing_live_gps", "gps_mismatch_far", "weak_accuracy"}
+WEAK_ACCURACY_M, FAIR_ACCURACY_M = 100, 50
 
 
-def _pin_bucket(meters: float | None) -> str | None:
-    if meters is None:
+def _distance_bucket(meters: float | None, near: str, far: str) -> str | None:
+    if meters is None or meters <= 50:
         return None
-    return "clean" if meters <= 50 else "pin_near" if meters <= 200 else "pin_far"
+    return near if meters <= 200 else far
 
 
 def photo_trust(c: dict) -> dict:
     """Score and tier from the checks. `c` holds: capture_mode ("live", "offline_nonce", or
     "gallery"), nonce_ok, reusable_pass, exif (photo_verify.exif_findings), live
-    (photo_verify.summarize_samples, or None), jitter, distance_m, speed_kmh, duplicate_ids,
-    and taken_before_ticket.
+    (photo_verify.summarize_samples, or None), exif_gps (whether the file has GPS), jitter,
+    distance_m (to the pin), mismatch_m (live GPS to EXIF GPS, used when there's no pin),
+    speed_kmh, duplicate_ids, and taken_before_ticket.
 
     Returns {photo_trust_score, trust_tier ("A", "B", or "flagged"), flags: [{code, points, text}],
-    capture_mode (as it counted: "live", "offline_nonce", "reusable_pass", or "gallery")}.
+    capture_mode (as it counted: "live", "offline_nonce", "reusable_pass", or "gallery"),
+    location_score, integrity_score}.
     The score is held inside its tier's band (A 85 to 100, B 55 to 79, flagged below 55), so the
     number and the badge always agree."""
     flags: list[dict] = []
@@ -337,11 +369,11 @@ def photo_trust(c: dict) -> dict:
         flag(mode)
 
     exif, live = c.get("exif") or {}, c.get("live")
-    stripped = bool(exif.get("stripped"))
-    if stripped:
+    ticketed = mode in ("live", "offline_nonce")
+    if exif.get("stripped"):
         # SmartLand's camera makes the photo from the live picture, so it never has EXIF.
         # The ticket and the live GPS reads prove more than EXIF would.
-        if mode in ("live", "offline_nonce") and live:
+        if ticketed:
             flag("exif_camera_only", 0)
         else:
             flag("exif_stripped")
@@ -353,13 +385,22 @@ def photo_trust(c: dict) -> dict:
         flag("ai")
 
     distance = c.get("distance_m")
-    bucket = _pin_bucket(distance)
-    if bucket is None:
-        flag("no_location", 0)
-    elif bucket != "clean":
+    if not live and not c.get("exif_gps") and distance is None:
+        flag("no_location")
+    if ticketed and not live:
+        flag("missing_live_gps")
+    if live and live.get("samples", MIN_SAMPLES) < MIN_SAMPLES:
+        flag("few_samples")
+    if distance is not None:
+        bucket = _distance_bucket(distance, "pin_near", "pin_far")
+    else:
+        bucket = _distance_bucket(c.get("mismatch_m"), "gps_mismatch_near", "gps_mismatch_far")
+    if bucket:
         flag(bucket)
-    if live and live["accuracy_m"] >= 50:
-        flag("gps_inaccurate")
+    if live and live["accuracy_m"] >= WEAK_ACCURACY_M:
+        flag("weak_accuracy")
+    elif live and live["accuracy_m"] >= FAIR_ACCURACY_M:
+        flag("fair_accuracy")
     if c.get("jitter") == "zero":
         flag("gps_zero_jitter")
     if (c.get("speed_kmh") or 0) > 120:
@@ -369,23 +410,37 @@ def photo_trust(c: dict) -> dict:
 
     raw = max(0, 100 + sum(f["points"] for f in flags))
     codes = {f["code"] for f in flags}
-    # A stripped forward with no ticket proves nothing at all
-    hard = bool(codes & HARD_FLAGS) or (stripped and mode not in ("live", "offline_nonce"))
-    tier_a = (
-        mode == "live"
-        and live is not None
-        and live["accuracy_m"] < 50
-        and c.get("jitter") == "natural"
-        and distance is not None
-        and distance <= 50
-    )
-    if hard or raw < TIER_B_MIN:
+    if codes & HARD_FLAGS or raw < TIER_B_MIN:
         tier, score = "flagged", min(raw, TIER_B_MIN - 1)
-    elif tier_a:
-        tier, score = "A", max(raw, TIER_A_MIN)
+    elif mode == "live" and live and raw >= TIER_A_MIN and not codes & GOLD_BLOCKERS:
+        tier, score = "A", raw
     else:
         tier, score = "B", min(max(raw, TIER_B_MIN), TIER_B_MAX)
-    return {"photo_trust_score": score, "trust_tier": tier, "flags": flags, "capture_mode": mode}
+    return {"photo_trust_score": score, "trust_tier": tier, "flags": flags, "capture_mode": mode, **split_scores(flags)}
+
+
+def split_scores(flags: list[dict]) -> dict:
+    """Two 0 to 100 subscores from a photo's deductions: where it was taken (location_score), and
+    whether the file is an untouched, first-hand original (integrity_score)"""
+    def score(codes: set[str]) -> int:
+        return max(0, min(100, 100 + sum(f["points"] for f in flags if f["code"] in codes)))
+
+    return {"location_score": score(LOCATION_FLAGS), "integrity_score": score(INTEGRITY_FLAGS)}
+
+
+def preview_live_score(has_fix: bool, sample_count: int, accuracy_m: float | None, distance_to_pin_m: float | None,
+                       spread_m: float | None, mode: str = "live") -> dict:
+    """What a photo taken now in SmartLand's camera would score, from the phone's GPS alone. It runs
+    photo_trust itself, so the preview and the sealed score agree for the same GPS reads.
+    frontend/src/lib/trust.ts mirrors this for the camera's live preview."""
+    live = {"accuracy_m": accuracy_m or 0, "spread_m": spread_m or 0, "samples": sample_count} if has_fix else None
+    jitter = "unknown" if not live or sample_count < MIN_SAMPLES else "zero" if live["spread_m"] < ZERO_JITTER_M else "natural"
+    t = photo_trust({
+        "capture_mode": "offline_nonce" if mode == "offline_nonce" else "live", "nonce_ok": True, "exif": {"stripped": True},
+        "live": live, "jitter": jitter, "distance_m": distance_to_pin_m if has_fix else None,
+    })
+    return {"score": t["photo_trust_score"], "trust_tier": t["trust_tier"], "location_score": t["location_score"],
+            "integrity_score": t["integrity_score"], "flags": t["flags"]}
 
 
 # Fingerprint chain --------------------------------------------------------------

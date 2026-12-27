@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { BadgeCheck, CircleAlert, Link2, Medal, ShieldCheck, ShieldX } from 'lucide-react'
+import { BadgeCheck, CircleAlert, CircleCheck, CircleMinus, CircleX, Link2, Medal, ShieldCheck, ShieldX } from 'lucide-react'
 import { listingsApi, type PhotoSeal, type PhotoVerification } from '../lib/api'
+import { accuracyBand, sealHolds } from '../lib/trust'
 
 const TIERS = {
   A: { short: 'Gold', long: 'Gold · Live site-verified', tone: 'bg-positive-soft text-positive', icon: Medal },
@@ -25,9 +26,9 @@ const EXIF: Record<PhotoVerification['exif_status'], string> = {
 export function TrustTierBadge({ v, compact = false, overlay = false, className = '' }: { v: PhotoVerification; compact?: boolean; overlay?: boolean; className?: string }) {
   const t = TIERS[v.tier]
   const badge = (
-    <span className={`inline-flex max-w-full items-start gap-xxs rounded-sm px-xs py-xxs text-caption ${t.tone}`} title={`${t.long}. Photo Trust Score ${v.score} of 100.`}>
+    <span className={`inline-flex max-w-full items-start gap-xxs rounded-sm px-xs py-xxs text-caption ${t.tone}`} title={`${t.long}. Photo Trust Score ${v.score} of 100. Location ${v.location_score}, integrity ${v.integrity_score}.`}>
       <t.icon size={14} className="mt-[3px] shrink-0" aria-hidden />
-      <span className="min-w-0 font-semibold">{compact ? t.short : `${t.long} · ${v.score}/100`}</span>
+      <span className="min-w-0 font-semibold">{compact ? t.short : `${t.long} · ${v.score}/100 · Location ${v.location_score} · Integrity ${v.integrity_score}`}</span>
       {compact && <span className="sr-only">. {t.long}. Photo Trust Score {v.score} of 100.</span>}
     </span>
   )
@@ -40,6 +41,31 @@ function Row({ label, value, tone }: { label: string; value: string; tone?: 'pos
       <dt className="text-ink-secondary">{label}</dt>
       <dd className={`text-right font-semibold ${tone === 'positive' ? 'text-positive' : tone === 'caution' ? 'text-caution' : ''}`}>{value}</dd>
     </div>
+  )
+}
+
+/** The three checks against the listing's record: the file and its proof, the chain, and the seal */
+export function SealPillars({ seal }: { seal: PhotoSeal }) {
+  const pillars: { ok: boolean | null; text: string }[] = [
+    { ok: seal.file_matches && seal.evidence_matches, text: seal.file_matches && seal.evidence_matches ? 'Photo and its proof match what was sealed' : 'Photo or its proof changed after it was sealed' },
+    { ok: seal.chain_intact, text: seal.chain_intact ? 'Listing record unbroken from its first entry' : 'Listing record was changed' },
+    {
+      ok: !seal.sealed ? false : seal.signed ? true : null,
+      text: !seal.sealed ? 'Not found in the listing’s record' : seal.signed ? `Sealed and signed by SmartLand${seal.event_seq ? ` (entry ${seal.event_seq})` : ''}` : `Sealed${seal.event_seq ? ` (entry ${seal.event_seq})` : ''}, not signed`,
+    },
+  ]
+  return (
+    <ul className="flex flex-col gap-xxs">
+      {pillars.map((p) => {
+        const Icon = p.ok === null ? CircleMinus : p.ok ? CircleCheck : CircleX
+        return (
+          <li key={p.text} className={`flex items-start gap-xxs ${p.ok === false ? 'text-critical' : ''}`}>
+            <Icon size={16} className={`mt-[3px] shrink-0 ${p.ok === null ? 'text-ink-secondary' : p.ok ? 'text-positive' : 'text-critical'}`} aria-hidden />
+            <span>{p.text}</span>
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
@@ -56,15 +82,14 @@ function SealState({ listingId, photoId }: { listingId: string; photoId: string 
   }, [listingId, photoId])
   if (failed) return <Row label="Audit chain" value="Couldn’t check right now" />
   if (!seal) return <Row label="Audit chain" value="Checking" />
-  const ok = seal.chain_intact && seal.file_matches && seal.evidence_matches
+  const ok = sealHolds(seal)
   return (
-    <div className="flex items-start gap-xxs pt-xs">
-      {ok ? <ShieldCheck size={16} className="mt-[3px] shrink-0 text-positive" aria-hidden /> : <ShieldX size={16} className="mt-[3px] shrink-0 text-critical" aria-hidden />}
-      <p className={ok ? 'text-positive' : 'text-critical'}>
-        {ok
-          ? `Audit chain valid. This photo and its proof are exactly as sealed in the listing’s record${seal.event_seq ? ` (entry ${seal.event_seq})` : ''}${seal.signed ? ', signed by SmartLand' : ''}.`
-          : 'The listing’s record doesn’t match this photo any more. Ask SmartLand before you rely on it.'}
+    <div className="flex flex-col gap-xxs pt-xs">
+      <p className={`inline-flex items-start gap-xxs font-semibold ${ok ? 'text-positive' : 'text-critical'}`}>
+        {ok ? <ShieldCheck size={16} className="mt-[3px] shrink-0" aria-hidden /> : <ShieldX size={16} className="mt-[3px] shrink-0" aria-hidden />}
+        {ok ? 'Audit chain valid' : 'The listing’s record doesn’t match this photo any more. Ask SmartLand before you rely on it.'}
       </p>
+      <SealPillars seal={seal} />
     </div>
   )
 }
@@ -74,6 +99,7 @@ function SealState({ listingId, photoId }: { listingId: string; photoId: string 
 export function HowVerified({ listingId, photoId, v }: { listingId: string; photoId: string; v: PhotoVerification }) {
   const [open, setOpen] = useState(false)
   const distance = v.distance_to_pin_m
+  const band = accuracyBand(v.accuracy_m)
   const deductions = v.flags.filter((f) => f.points < 0)
   const notes = v.flags.filter((f) => f.points === 0)
   return (
@@ -85,10 +111,13 @@ export function HowVerified({ listingId, photoId, v }: { listingId: string; phot
       <div className="flex flex-col gap-xs pb-xs">
         <dl>
           <Row label="Photo Trust Score" value={`${v.score} of 100`} tone={v.tier === 'A' ? 'positive' : v.tier === 'flagged' ? 'caution' : undefined} />
+          <Row label="Location score" value={`${v.location_score} of 100`} tone={v.location_score >= 85 ? 'positive' : v.location_score < 55 ? 'caution' : undefined} />
+          <Row label="Integrity score" value={`${v.integrity_score} of 100`} tone={v.integrity_score >= 85 ? 'positive' : v.integrity_score < 55 ? 'caution' : undefined} />
           <Row label="How it was taken" value={MODES[v.capture_mode]} />
+          <Row label="GPS accuracy" value={band.label} tone={band.tone} />
           <Row
             label="Distance to the lot pin"
-            value={distance === null ? 'Unknown' : `${distance.toLocaleString('en-PH')} m${v.accuracy_m !== null ? ` (GPS within ${v.accuracy_m} m)` : ''}`}
+            value={distance === null ? 'Unknown' : `${distance.toLocaleString('en-PH')} m`}
             tone={distance !== null && distance <= 50 ? 'positive' : distance !== null && distance > 200 ? 'caution' : undefined}
           />
           <Row label="Camera details (EXIF)" value={v.camera ? `${EXIF[v.exif_status]}: ${v.camera}` : EXIF[v.exif_status]} tone={v.exif_status === 'edited' ? 'caution' : undefined} />

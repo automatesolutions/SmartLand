@@ -7,6 +7,7 @@ import { Button } from './Button'
 import { HowVerified, TrustTierBadge } from './PhotoTrust'
 import { ProofBadge } from './Proof'
 import { SmartCamera } from './SmartCamera'
+import { VerifyOnOpen } from './VerifyOnOpen'
 
 /** A thin progress bar for an upload, with its percentage for screen readers */
 export function UploadBar({ fraction, label }: { fraction: number; label: string }) {
@@ -37,8 +38,7 @@ export function PhotoGallery({ listingId, photos }: { listingId: string; photos:
 
   return (
     <section aria-label="Photos" className="flex flex-col gap-xs">
-      <div className="relative overflow-hidden rounded-lg border border-hairline bg-surface-raised">
-        <img src={photo.url} alt={photo.alt} className="block aspect-[4/3] w-full object-cover" />
+      <VerifyOnOpen key={photo.id} listingId={listingId} photo={photo} frameClassName="rounded-lg border border-hairline bg-surface-raised">
         <PhotoBadge photo={photo} overlay className="absolute bottom-xs left-xs max-w-[calc(100%-1rem)]" />
         {photos.length > 1 && (
           <>
@@ -60,7 +60,7 @@ export function PhotoGallery({ listingId, photos }: { listingId: string; photos:
             </button>
           </>
         )}
-      </div>
+      </VerifyOnOpen>
       {photos.length > 1 && (
         <div className="flex items-center justify-between gap-sm">
           <ul className="flex gap-xs overflow-x-auto">
@@ -424,6 +424,7 @@ export function PhotoManager({ listing, schema, onChange }: { listing: Listing; 
       {camera && (
         <SmartCamera
           offline={camera.offline}
+          pin={{ lat: listing.lat, lon: listing.lon }}
           onClose={() => {
             // An unused offline ticket goes back for the next photo
             if (camera.offline) void saveTickets([camera.ticket]).then(refresh)

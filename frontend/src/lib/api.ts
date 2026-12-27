@@ -426,6 +426,10 @@ export interface PhotoVerification {
   tier: 'A' | 'B' | 'flagged'
   /** 0 to 100. A is 85 to 100, B 55 to 79, flagged below 55. */
   score: number
+  /** 0 to 100: where it was taken (GPS, distance to the pin, fake-GPS checks) */
+  location_score: number
+  /** 0 to 100: whether the file is a first-hand original (ticket, EXIF, duplicates, AI) */
+  integrity_score: number
   flags: PhotoFlag[]
   capture_mode: 'live' | 'offline_nonce' | 'reusable_pass' | 'gallery'
   captured_at: string | null
@@ -438,6 +442,11 @@ export interface PhotoVerification {
 
 /** Whether a photo still matches what was sealed in the listing's record */
 export interface PhotoSeal {
+  /** As sealed. Null for photos added before the checks existed. */
+  tier: PhotoVerification['tier'] | null
+  score: number | null
+  location_score: number | null
+  integrity_score: number | null
   chain_intact: boolean
   signed: boolean
   sealed: boolean

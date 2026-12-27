@@ -104,54 +104,66 @@ frontend/src/                   backend/main.py                 backend/photo_ve
 frontend/src/                   backend/listing_rules.py
 +---------------------------+   +-----------------------------------------------------------+
 | Show Gold / Silver badge  |<--| Compute 0-100 Photo Trust Score & Tier A / Tier B verdict |
+| Location + Integrity N    |   | plus location_score and integrity_score subscores         |
 | "How Verified" breakdown  |   | Feed sha256, dhash, exif_gps, live_gps, accuracy_m,       |
-| Live chain-valid indicator|   | distance_to_pin_m, nonce_id, captured_at -> canonical()   |
+| Verify and open (3 checks)|   | distance_to_pin_m, nonce_id, captured_at -> canonical()   |
 | Transparent rural notices |   | Seal via event_hash() + verify_chain() from GENESIS       |
 +---------------------------+   +-----------------------------------------------------------+
 ```
 
 ```text
 Photo Uploaded
- ├── Live camera + unused server nonce + accuracy < 50m + natural jitter + unique dHash + pin <= 50m
+ ├── Live camera + unused server nonce + live GPS fix under 100m + no Gold blocker + score >= 85
  │     ==> TIER A: Live Site-Verified (Gold Badge, score 85 to 100)
  ├── Pre-fetched offline nonce uploaded back in town OR untouched gallery original with matching EXIF GPS
  │     ==> TIER B: Offline / Gallery Verified (Silver Badge, score 55 to 79)
- └── Stripped EXIF (Messenger/Viber) + no nonce, edited tag, pin > 200m, mock GPS, OR duplicate dHash <= 6
+ └── No location at all, edited tag, pin > 200m, mock GPS, impossible speed, AI label, OR duplicate dHash <= 6
        ==> FLAGGED: Manual Review / Lower-Trust Disclosure (score < 55; never silently trusted)
 ```
 
 #### How we verify property photos
 
-1. **Capture proof.** SmartLand gives the seller's phone a one-time server ticket and checks the live GPS: accurate to under 50 m, with the small natural movement real phones show, which fake-GPS apps don't. Where there's no signal, the seller fetches offline tickets in town, shoots at the lot, and uploads back in town for the Silver badge.
+1. **Capture proof.** SmartLand gives the seller's phone a one-time server ticket and checks the live GPS: at least 3 reads, accurate to under 100 m, with the small natural movement real phones show, which fake-GPS apps don't. While the camera is open, a live Trust Preview shows the score the next photo would get, with its Location and Integrity subscores and one hint, like "Hold steady for 2 more GPS readings" or "Accuracy 135 m, step into open sky for Gold", so the seller can fix weak GPS before taking the shot. Where there's no signal, the seller fetches offline tickets in town, shoots at the lot, and uploads back in town for the Silver badge.
 2. **File and camera inspection.** We read the hidden camera details (EXIF) in the file to catch Photoshop and Canva edits, old photos, stripped Messenger forwards, and photos taken far from the lot. Buyers get a copy with those details removed, so the seller's phone and home location stay private.
 3. **Visual fingerprint.** Each photo gets a 64-bit visual fingerprint (dHash) next to its exact SHA-256. A cropped, resized, or Messenger-recompressed copy of a photo on another listing still matches (6 bits or fewer apart), which catches recycled scam photos.
-4. **Tamper-evident seal and mobile verification.** Every proof field is locked into the listing's linked hash chain (`listing_rules.py`). Buyers see a Gold or Silver badge on their phone, and "How this photo was verified" opens the full breakdown and checks the seal live.
+4. **Tamper-evident seal and mobile verification.** Every proof field is locked into the listing's linked hash chain (`listing_rules.py`). Buyers see a Gold or Silver badge on their phone, and "How this photo was verified" opens the full breakdown and checks the seal live. "Verify" on the listing's main photo (`VerifyOnOpen.tsx`) runs the same check on demand and counts up the score.
 
 #### Photo Trust Score
 
-Every photo starts at 100:
+Location comes first: where a photo was taken weighs the most, and missing camera details cost little. Every photo starts at 100, and the deductions add up (the score never goes below 0):
 
-| Check | Clean condition | Penalty or flag |
+| Check | Clean condition | Deduction |
 | :--- | :--- | :--- |
-| Capture mode | Live camera + valid nonce | Offline nonce `-12`, Gallery `-22` |
-| EXIF metadata | Intact original camera EXIF | Stripped `-20`, Stale `-15`, Edited `-30` |
-| Pin distance | `<= 50 m` from claimed lot | `51 to 200 m` `-12`, `> 200 m` `-30` |
-| GPS accuracy | `< 50 m` radius | `>= 50 m` `-12` |
-| Spoof signals | Natural 1 to 4 m jitter | Zero-jitter `-35`, Impossible speed `-40` |
-| Visual dedupe | Unique (`Hamming > 6`) | Cross-listing match `<= 6` (`-45`) |
+| Any location | Live GPS or EXIF GPS | None at all `-50` (flagged) |
+| Live GPS fix | Ticketed photo with a GPS fix | No fix `-35` (blocks Gold) |
+| GPS reads | 3 or more | Fewer than 3 `-10` |
+| Pin distance | `<= 50 m` from the lot pin | `51 to 200 m` `-14`, `> 200 m` `-28` (flagged) |
+| No pin: live vs. EXIF GPS | `<= 50 m` apart | `51 to 200 m` `-14`, `> 200 m` `-28` (blocks Gold) |
+| GPS accuracy | `< 50 m`, strong | `50 to 99 m` fair `-8` (still Gold-eligible), `>= 100 m` weak `-18` (blocks Gold) |
+| Spoof signals | Natural jitter, believable speed | Zero jitter `-22`, impossible speed `-25` (both flagged) |
+| Capture mode | Live camera + valid ticket | Offline ticket `-12`, older reusable pass `-12`, gallery `-12` |
+| EXIF metadata | Intact, or SmartLand's camera | Stripped (gallery only) `-4`, stale `-6`, edited `-10` (flagged) |
+| Visual dedupe | Unique (`Hamming > 6`) | Cross-listing match `<= 6` `-45` (flagged) |
+| AI label | None | Labeled AI-made by `media_check.py` `-50` (flagged) |
+
+Two subscores split the same deductions, each 0 to 100: `location_score` (location, pin, GPS fix, reads, accuracy, jitter, speed) and `integrity_score` (capture mode, EXIF, duplicates, AI). They're sealed in the Evidence Bundle and shown with the score.
 
 How the rules apply in practice:
 
-- **Score bands follow the tier.** Gold is held between 85 and 100, Silver between 55 and 79, and Flagged below 55, so the number never disagrees with the badge. An offline ticket alone scores 88 before banding, and shows as Silver 79.
-- **SmartLand's own camera has no EXIF.** It makes the photo from the live camera picture, so the file never has camera details. For a photo with a ticket and live GPS reads, missing EXIF costs nothing: the ticket and the GPS prove more than EXIF would. It costs 20 points only for photos with no ticket.
+- **Gold.** A live photo with a one-time ticket and a live GPS fix, scoring 85 or more, with nothing that blocks Gold: no fix, weak accuracy (100 m or more), more than 200 m from the pin or from its own EXIF GPS, zero jitter, impossible speed, no location, an edit, an AI label, or a duplicate. A live photo at 69 m accuracy with no EXIF scores 92 and is Gold. At 120 m it scores 82 and is Silver, shown as 79.
+- **Score bands follow the tier.** Gold is held between 85 and 100, Silver between 55 and 79, and Flagged below 55, so the number never disagrees with the badge. An offline ticket alone scores 88 before banding, and shows as Silver 79. A gallery photo with no location scores 34 (`-12 -4 -50`) and is flagged.
+- **SmartLand's own camera has no EXIF.** It makes the photo from the live camera picture, so the file never has camera details. For a photo with a ticket, missing EXIF costs nothing: the ticket and the GPS prove more than EXIF would. It costs 4 points only for photos without a ticket. A stripped gallery photo has no location either, since gallery photos are never placed by the phone's GPS, so it's flagged anyway.
+- **Live Trust Preview.** `frontend/src/lib/trust.ts` mirrors `preview_live_score()` in `listing_rules.py`, which runs `photo_trust()` itself, so the camera's preview and the sealed score agree for the same GPS reads. The preview's GPS stays on the phone.
 - **Ticket rules.** Each ticket works once, only for its listing and the person it was issued to. A reused ticket gets HTTP 409, an expired one 410, and someone else's 422. A ticket is spent only after the file is known to be a real photo. The ticket's own mode decides the capture mode, so a live ticket can't count as offline, or the reverse. A photo whose camera time is more than 10 minutes before its ticket counts as a gallery photo.
 - **GPS reads.** The camera page collects up to 5 reads over the last 8 seconds with `watchPosition()`. Every read within 0.2 m of the others counts as zero jitter (mock GPS). Speed is measured from the listing's last located photo, ignoring movement inside both photos' GPS error. Gallery photos are placed by their EXIF GPS, never by where the phone is at upload.
-- **Also flagged:** files labeled as AI-made (`media_check.py`, `-50`) and photos with nothing to show where they were taken.
+- **Also flagged:** files labeled as AI-made, and photos with nothing to show where they were taken. A future camera time counts as stale.
 - **Never HTTP 500.** A file that can't be decoded gets a 422 with a plain reason, and malformed GPS reads or times are ignored.
 
 #### Evidence Bundle and privacy
 
-The checks build a private Evidence Bundle for each photo: the original's SHA-256, the public copy's SHA-256, the dHash, the EXIF summary and EXIF GPS, the live GPS reads, accuracy, distance to the pin, the ticket, capture time, tier, score, flags, and any duplicate listing ids. It's kept in the `photos` table. The listing's public record gets the photo's `sha256`, `public_sha256`, `dhash`, `nonce_id`, `capture_mode`, `captured_at`, `accuracy_m`, `distance_to_pin_m`, `trust_tier`, `photo_trust_score`, `flags`, and `evidence_sha256`, the SHA-256 of the whole bundle. So the raw GPS and EXIF stay private, while changing any of them breaks the seal. `GET /api/listings/{id}/photos/{photo}/verification` re-checks the chain from `GENESIS` (and the HMAC signatures when `AUDIT_HMAC_SECRET` is set), the file's SHA-256, and the bundle's digest.
+The checks build a private Evidence Bundle for each photo: the original's SHA-256, the public copy's SHA-256, the dHash, the EXIF summary and EXIF GPS, the live GPS reads, accuracy, distance to the pin, the ticket, capture time, tier, score, flags, and any duplicate listing ids. It's kept in the `photos` table. The listing's public record gets the photo's `sha256`, `public_sha256`, `dhash`, `nonce_id`, `capture_mode`, `captured_at`, `accuracy_m`, `distance_to_pin_m`, `trust_tier`, `photo_trust_score`, `flags`, and `evidence_sha256`, the SHA-256 of the whole bundle. So the raw GPS and EXIF stay private, while changing any of them breaks the seal. `GET /api/listings/{id}/photos/{photo}/verification` re-checks the chain from `GENESIS` (and the HMAC signatures when `AUDIT_HMAC_SECRET` is set), the file's SHA-256, and the bundle's digest, and returns the sealed tier, score, `location_score`, and `integrity_score`. Photos sealed before the subscores existed get them worked out from their flags.
+
+`VerifyOnOpen` (`frontend/src/components/VerifyOnOpen.tsx`) is the buyer's check. It calls that endpoint and shows three results: the photo and its Evidence Bundle match what was sealed (`file_matches`, `evidence_matches`), the record is unbroken from `GENESIS` (`chain_intact`), and the photo is sealed (`sealed`, and `signed` with `AUDIT_HMAC_SECRET`). If any fails, it shows a warning. With `requireVerifyClick`, the photo stays frosted until the buyer taps "Verify and open", for proof views and shared photos. Without it, as on the listing page, the photo shows at once with a "Verify" button. No place name is looked up from the GPS: there's no reverse geocoding and no outside call.
 
 The original upload is kept privately under `photos/` as evidence. Buyers only get the public copy: turned upright, re-saved without EXIF, XMP, or text chunks, with its color profile kept. Photos added before this existed have their EXIF taken out when they're served.
 
